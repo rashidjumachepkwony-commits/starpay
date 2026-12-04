@@ -21,4 +21,11 @@ describe('StarPay public application', () => {
     expect(await screen.findByRole('heading', { name: 'Welcome back' })).toBeInTheDocument()
     window.history.replaceState({}, '', '/')
   })
+
+  it('renders the password recovery page', () => {
+    window.history.replaceState({}, '', '/forgot-password')
+    render(<App />)
+    expect(screen.getByRole('heading', { name: 'Reset your password' })).toBeInTheDocument()
+    window.history.replaceState({}, '', '/')
+  })
 })

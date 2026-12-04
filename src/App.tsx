@@ -19,11 +19,13 @@ import { BrowserRouter, Link, Route, Routes } from 'react-router-dom'
 import { AuthProvider } from './auth/AuthContext'
 import { ProtectedRoute } from './auth/ProtectedRoute'
 import { AuthPage } from './components/AuthPage'
+import { ForgotPasswordPage, UpdatePasswordPage } from './components/PasswordRecoveryPages'
 import { Dashboard } from './components/Dashboard'
 import { PaymentSettings } from './components/PaymentSettings'
 import { RequestPayment } from './components/RequestPayment'
 import { TransactionsPage } from './components/TransactionsPage'
 import { AdminArea } from './components/AdminArea'
+import { useAuth } from './auth/AuthContext'
 
 const navItems = [
   ['Features', 'features'],
@@ -50,6 +52,7 @@ function Logo({ light = false }: { light?: boolean }) {
 
 function Header() {
   const [open, setOpen] = useState(false)
+  const { role } = useAuth()
 
   return (
     <header className="sticky top-0 z-50 border-b border-[#e7eee9] bg-white/95 backdrop-blur">
@@ -63,6 +66,7 @@ function Header() {
           ))}
         </nav>
         <div className="hidden items-center gap-3 lg:flex">
+          {role === 'SUPER_ADMIN' && <Link to="/admin" className="px-4 py-2.5 text-sm font-bold text-[#08783e]">Admin</Link>}
           <Link to="/login" className="px-4 py-2.5 text-sm font-bold text-[#23392c]">Merchant Login</Link>
           <Link to="/register" className="rounded-xl bg-[#08783e] px-5 py-3 text-sm font-bold text-white shadow-[0_8px_24px_rgba(8,120,62,.18)] transition hover:bg-[#066934]">
             Register Your Shop
@@ -78,6 +82,7 @@ function Header() {
             {navItems.map(([label, id]) => (
               <a key={id} href={`/#${id}`} onClick={() => setOpen(false)} className="rounded-lg px-3 py-3 text-sm font-semibold text-[#526158]">{label}</a>
             ))}
+            {role === 'SUPER_ADMIN' && <Link to="/admin" onClick={() => setOpen(false)} className="rounded-lg px-3 py-3 text-sm font-bold text-[#08783e]">Admin</Link>}
             <Link to="/login" className="mt-2 rounded-lg border border-[#dbe5de] px-4 py-3 text-center text-sm font-bold">Merchant Login</Link>
             <Link to="/register" className="mt-2 rounded-lg bg-[#08783e] px-4 py-3 text-center text-sm font-bold text-white">Register Your Shop</Link>
           </div>
@@ -281,6 +286,8 @@ export default function App() {
           <Route path="/" element={<LandingPage />} />
           <Route path="/login" element={<AuthPage mode="login" />} />
           <Route path="/register" element={<AuthPage mode="register" />} />
+          <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+          <Route path="/update-password" element={<UpdatePasswordPage />} />
           <Route element={<ProtectedRoute />}>
             <Route path="/dashboard" element={<Dashboard />} />
             <Route path="/settings/payment" element={<PaymentSettings />} />

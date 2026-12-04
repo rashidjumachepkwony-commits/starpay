@@ -130,6 +130,7 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
             </button>
           </form>
           {!isSupabaseConfigured && <p className="mt-4 rounded-xl border border-[#f2d9a5] bg-[#fff9e8] p-3 text-xs leading-5 text-[#7a6024]">Supabase credentials are not configured.</p>}
+          <p className="mt-4 text-center text-sm"><Link to="/forgot-password" className="font-bold text-[#08783e]">Forgot your password?</Link></p>
           <p className="mt-5 text-center text-sm text-[#69786f]">New to StarPay? <Link to="/register" className="font-bold text-[#08783e]">Register your shop</Link></p>
         </div>
       </main>
