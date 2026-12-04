@@ -15,7 +15,9 @@ export function ForgotPasswordPage() {
     setError('')
     setNotice('')
     setSubmitting(true)
-    const redirectTo = new URL('/update-password', window.location.origin).toString()
+    const appUrl = import.meta.env.VITE_APP_URL as string | undefined
+    const baseUrl = appUrl || window.location.origin
+    const redirectTo = new URL('/update-password', baseUrl).toString()
     const { error: recoveryError } = await supabase.auth.resetPasswordForEmail(email, { redirectTo })
     setSubmitting(false)
 

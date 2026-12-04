@@ -6,7 +6,8 @@ StarPay is a multi-merchant M-Pesa payment platform for Kenyan businesses.
 
 1. Copy `.env.example` to `.env.local`.
 2. Set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`.
-3. Run `npm install`.
+3. Set `VITE_APP_URL` to the canonical deployed URL (e.g. `https://master.starpay-dd2.pages.dev`) so password reset links point to production.
+4. Run `npm install`.
 4. Apply all migrations in `supabase/migrations/` to the Supabase project.
 5. Deploy Supabase Edge Functions:
    ```powershell
@@ -143,6 +144,7 @@ The Worker serves `GET /health` and `GET /`, permits browser requests from the S
 - Supabase project URL and public anonymous key
 - Supabase database migration execution
 - Supabase email confirmation settings
+- **Supabase Auth URL Configuration**: add the deployed site URL to **Auth → URL Configuration → Redirect URLs** (and Site URL), e.g. `https://master.starpay-dd2.pages.dev/**`, plus `http://localhost:5173/**` for local dev.
 - Initial SUPER_ADMIN account provisioning
 - Daraja production credentials + approved STK Push permissions
 - Callback URL configured in Safaricom portal
