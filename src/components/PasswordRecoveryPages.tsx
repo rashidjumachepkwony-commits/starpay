@@ -22,6 +22,11 @@ export function ForgotPasswordPage() {
     setSubmitting(false)
 
     if (recoveryError) {
+      const message = recoveryError.message.toLowerCase()
+      if (message.includes('rate limit') || message.includes('too many')) {
+        setError('Too many recovery emails were requested. Please wait about an hour and try again, or contact support to reset your password.')
+        return
+      }
       setError(recoveryError.message)
       return
     }
