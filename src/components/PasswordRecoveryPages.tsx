@@ -71,6 +71,8 @@ export function UpdatePasswordPage() {
 
     setError('')
     setSubmitting(true)
+
+    // Verify the recovery session is still valid before updating
     const { data: sessionData, error: sessionError } = await supabase.auth.getSession()
     if (sessionError || !sessionData.session) {
       setSubmitting(false)
@@ -82,6 +84,13 @@ export function UpdatePasswordPage() {
     setSubmitting(false)
     if (updateError) {
       setError(updateError.message)
+      return
+    }
+
+    // Fetch the new session to confirm the password update was successful
+    const { data: newSessionData, error: newSessionError } = await supabase.auth.getSession()
+    if (newSessionError || !newSessionData.session?.user) {
+      setError('Password updated but failed to sign in. Please try again.')
       return
     }
 
