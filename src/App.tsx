@@ -19,6 +19,7 @@ import { BrowserRouter, Link, Route, Routes } from 'react-router-dom'
 import { AuthProvider } from './auth/AuthContext'
 import { ProtectedRoute } from './auth/ProtectedRoute'
 import { AuthPage } from './components/AuthPage'
+import { AdminLoginPage } from './components/AdminLoginPage'
 import { ForgotPasswordPage, UpdatePasswordPage } from './components/PasswordRecoveryPages'
 import { Dashboard } from './components/Dashboard'
 import { PaymentSettings } from './components/PaymentSettings'
@@ -67,6 +68,7 @@ function Header() {
         </nav>
         <div className="hidden items-center gap-3 lg:flex">
           {role === 'SUPER_ADMIN' && <Link to="/admin" className="px-4 py-2.5 text-sm font-bold text-[#08783e]">Admin</Link>}
+          <Link to="/admin-login" className="px-4 py-2.5 text-sm font-bold text-[#23392c]">Admin Login</Link>
           <Link to="/login" className="px-4 py-2.5 text-sm font-bold text-[#23392c]">Merchant Login</Link>
           <Link to="/register" className="rounded-xl bg-[#08783e] px-5 py-3 text-sm font-bold text-white shadow-[0_8px_24px_rgba(8,120,62,.18)] transition hover:bg-[#066934]">
             Register Your Shop
@@ -83,6 +85,7 @@ function Header() {
               <a key={id} href={`/#${id}`} onClick={() => setOpen(false)} className="rounded-lg px-3 py-3 text-sm font-semibold text-[#526158]">{label}</a>
             ))}
             {role === 'SUPER_ADMIN' && <Link to="/admin" onClick={() => setOpen(false)} className="rounded-lg px-3 py-3 text-sm font-bold text-[#08783e]">Admin</Link>}
+            <Link to="/admin-login" onClick={() => setOpen(false)} className="rounded-lg px-3 py-3 text-sm font-bold text-[#23392c]">Admin Login</Link>
             <Link to="/login" className="mt-2 rounded-lg border border-[#dbe5de] px-4 py-3 text-center text-sm font-bold">Merchant Login</Link>
             <Link to="/register" className="mt-2 rounded-lg bg-[#08783e] px-4 py-3 text-center text-sm font-bold text-white">Register Your Shop</Link>
           </div>
@@ -285,6 +288,7 @@ export default function App() {
         <Routes>
           <Route path="/" element={<LandingPage />} />
           <Route path="/login" element={<AuthPage mode="login" />} />
+          <Route path="/admin-login" element={<AdminLoginPage />} />
           <Route path="/register" element={<AuthPage mode="register" />} />
           <Route path="/forgot-password" element={<ForgotPasswordPage />} />
           <Route path="/update-password" element={<UpdatePasswordPage />} />
