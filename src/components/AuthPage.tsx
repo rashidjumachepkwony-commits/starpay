@@ -53,11 +53,23 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
     if (!supabase) return
     setSubmitting(true)
     setError('')
-    const { error: loginError } = await supabase.auth.signInWithPassword({ email, password })
+    const { data, error: loginError } = await supabase.auth.signInWithPassword({ email, password })
     setSubmitting(false)
     if (loginError) {
       setError(loginError.message)
       return
+    }
+    // Redirect SUPER_ADMIN directly to the admin area
+    if (data.user) {
+      const { data: profile } = await supabase
+        .from('profiles')
+        .select('role')
+        .eq('id', data.user.id)
+        .maybeSingle()
+      if (profile?.role === 'SUPER_ADMIN') {
+        navigate('/admin')
+        return
+      }
     }
     navigate('/dashboard')
   }
@@ -108,7 +120,17 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
       setError(registrationError.message)
       return
     }
-    navigate('/dashboard')
+
+    const { data: regProfile } = await supabase
+      .from('profiles')
+      .select('role')
+      .eq('id', data.user!.id)
+      .maybeSingle()
+    if (regProfile?.role === 'SUPER_ADMIN') {
+      navigate('/admin')
+    } else {
+      navigate('/dashboard')
+    }
   }
 
   if (mode === 'login') {
