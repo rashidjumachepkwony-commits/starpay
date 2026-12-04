@@ -1,0 +1,16 @@
+project_id = "vnjodlydeksdgechedai"
+
+[functions.configure-payment-account]
+verify_jwt = true
+
+[functions.review-payment-account]
+verify_jwt = true
+
+[functions.initiate-stk-push]
+verify_jwt = true
+
+[functions.daraja-callback]
+verify_jwt = false
+
+[functions.query-stk-status]
+verify_jwt = true

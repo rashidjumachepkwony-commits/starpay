@@ -1,0 +1,17 @@
+{
+  "name": "StarPay",
+  "short_name": "StarPay",
+  "description": "Simple M-Pesa payments for every business",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f7faf8",
+  "theme_color": "#08783e",
+  "icons": [
+    {
+      "src": "/starpay-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
