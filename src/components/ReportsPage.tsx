@@ -49,6 +49,27 @@ function getReceipt(metadata: unknown): string {
   return typeof receipt === 'string' && receipt ? receipt : '—'
 }
 
+async function fetchReportData(
+  merchantId: string,
+  mode: ReportMode,
+  selectedDate: string,
+  customStart: string,
+  customEnd: string,
+): Promise<ReportData> {
+  if (!supabase) throw new Error('Supabase is not configured.')
+  const range = getReportRange(mode, selectedDate, customStart, customEnd)
+  const { data, error: reportError } = await supabase.rpc('get_merchant_transaction_report', {
+    p_merchant_id: merchantId,
+    p_start: range.start.toISOString(),
+    p_end: range.endExclusive.toISOString(),
+    p_previous_start: range.previousStart.toISOString(),
+    p_previous_end: range.previousEnd.toISOString(),
+  })
+  if (reportError) throw reportError
+  if (!data) throw new Error('No report data was returned for this merchant.')
+  return data as ReportData
+}
+
 export function ReportsPage() {
   const [mode, setMode] = useState<ReportMode>('DAILY')
   const [selectedDate, setSelectedDate] = useState(() => formatLocalInputDate(new Date()))
@@ -59,6 +80,7 @@ export function ReportsPage() {
   const [loading, setLoading] = useState(true)
   const [generatingPdf, setGeneratingPdf] = useState(false)
   const [error, setError] = useState('')
+  const [shareNotice, setShareNotice] = useState('')
 
   useEffect(() => {
     let active = true
@@ -80,7 +102,23 @@ export function ReportsPage() {
         return
       }
       setMerchant(data)
-      await generate(undefined, data)
+      try {
+        const today = formatLocalInputDate(new Date())
+        const reportData = await fetchReportData(
+          data.id,
+          'DAILY',
+          today,
+          today,
+          today,
+        )
+        if (active) setReport(reportData)
+      } catch (reportError) {
+        if (active) {
+          setError(reportError instanceof Error ? reportError.message : 'Could not load the report.')
+        }
+      } finally {
+        if (active) setLoading(false)
+      }
     }
     void loadMerchant()
     return () => { active = false }
@@ -101,20 +139,14 @@ export function ReportsPage() {
 
     setLoading(true)
     setError('')
-    const range = getReportRange(mode, selectedDate, customStart, customEnd)
-    const { data, error: reportError } = await supabase.rpc('get_merchant_transaction_report', {
-      p_merchant_id: activeMerchant.id,
-      p_start: range.start.toISOString(),
-      p_end: range.endExclusive.toISOString(),
-      p_previous_start: range.previousStart.toISOString(),
-      p_previous_end: range.previousEnd.toISOString(),
-    })
-    setLoading(false)
-    if (reportError) {
-      setError(reportError.message)
-      return
+    try {
+      const reportData = await fetchReportData(activeMerchant.id, mode, selectedDate, customStart, customEnd)
+      setReport(reportData)
+    } catch (reportError) {
+      setError(reportError instanceof Error ? reportError.message : 'Could not generate the report.')
+    } finally {
+      setLoading(false)
     }
-    setReport(data as ReportData)
   }
 
   const range = useMemo(
@@ -158,6 +190,7 @@ export function ReportsPage() {
     if (!report || !merchant) return
     setGeneratingPdf(true)
     setError('')
+    setShareNotice('')
     try {
       const [{ jsPDF }, { default: autoTable }] = await Promise.all([
         import('jspdf'),
@@ -219,6 +252,13 @@ export function ReportsPage() {
         headStyles: { fillColor: [8, 120, 62] },
       })
 
+      if (report.transactions.length > 500) {
+        const finalY = (doc as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 270
+        doc.setFontSize(8)
+        doc.setTextColor(105, 120, 111)
+        doc.text('Detailed transaction rows are limited to the first 500; summary totals cover the full report.', 14, Math.min(finalY + 6, 280))
+      }
+
       const pageCount = doc.getNumberOfPages()
       for (let page = 1; page <= pageCount; page += 1) {
         doc.setPage(page)
@@ -239,7 +279,13 @@ export function ReportsPage() {
 
       const shareData = { files: [file], title: range.title, text: `STARPay report for ${merchant.business_name}` }
       if (typeof navigator.share === 'function' && typeof navigator.canShare === 'function' && navigator.canShare(shareData)) {
-        await navigator.share(shareData)
+        try {
+          await navigator.share(shareData)
+        } catch (shareError) {
+          if (!(shareError instanceof DOMException && shareError.name === 'AbortError')) throw shareError
+        }
+      } else {
+        setShareNotice('PDF downloaded. Direct file sharing is not supported by this browser; attach the downloaded PDF in your sharing app.')
       }
     } catch (pdfError) {
       setError(pdfError instanceof Error ? pdfError.message : 'Could not generate the PDF report.')
@@ -309,6 +355,7 @@ export function ReportsPage() {
         </form>
 
         {error && <p role="alert" className="mt-5 rounded-xl bg-red-50 p-4 text-sm text-red-700">{error}</p>}
+        {shareNotice && <p role="status" className="mt-5 rounded-xl bg-[#edf7f1] p-4 text-sm text-[#315940]">{shareNotice}</p>}
         {loading ? (
           <div className="mt-6 grid min-h-72 place-items-center rounded-2xl border border-[#e1eae4] bg-white">
             <LoaderCircle className="animate-spin text-[#08783e]" size={36} />
@@ -382,12 +429,13 @@ export function ReportsPage() {
             <section className="mt-5 rounded-2xl border border-[#e1eae4] bg-white p-4 sm:p-5">
               <div className="flex items-center justify-between">
                 <h2 className="font-extrabold text-[#10251a]">Transactions</h2>
-                <span className="text-xs text-[#7b887f]">{report.transactions.length} records</span>
+                <span className="text-right text-xs text-[#7b887f]">{report.transactions.length}{report.transactions.length === 5000 ? '+' : ''} records</span>
               </div>
               {report.transactions.length === 0 ? (
                 <p className="mt-5 rounded-xl border border-dashed border-[#dce6df] p-6 text-center text-sm text-[#7b887f]">No transactions found for this period.</p>
               ) : (
                 <>
+                  {report.transactions.length >= 5000 && <p className="mt-3 text-xs leading-5 text-[#7b887f]">Detailed rows are limited to the latest 5,000 transactions. Summary totals include all transactions in the selected period.</p>}
                   <div className="mt-4 space-y-3 md:hidden">
                     {report.transactions.slice(0, 100).map((tx) => (
                       <article key={tx.id} className="rounded-xl border border-[#eef2ef] p-3">

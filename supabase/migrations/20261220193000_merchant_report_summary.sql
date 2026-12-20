@@ -1,6 +1,3 @@
-create index if not exists transactions_merchant_created_status_idx
-  on public.transactions(merchant_id, created_at desc, status);
-
 create or replace function public.get_merchant_transaction_report(
   p_merchant_id uuid,
   p_start timestamptz,

@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { CheckCircle2, CircleAlert, LoaderCircle, Phone, Send } from 'lucide-react'
+import { ArrowLeft, CheckCircle2, CircleAlert, CircleCheck, Clock3, Home, LoaderCircle, Phone, Send, Smartphone } from 'lucide-react'
+import { Link } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext'
-import { formatDateTime, isValidKenyanPhone, normalizePhoneInput, type TransactionStatus } from '../lib/format'
+import { formatDateTime, formatKes, isValidKenyanPhone, normalizePhoneInput, type TransactionStatus } from '../lib/format'
+import { getPaymentFailureMessage } from '../lib/payment-status'
 import { supabase } from '../lib/supabase'
 
 type Merchant = {
@@ -28,10 +30,12 @@ type ActivePayment = {
   id: string
   phone: string
   amount: number
+  customerAccountReference: string
   status: TransactionStatus
   receipt: string | null
   transactionDate: string | null
   resultDescription: string | null
+  resultCode: string | null
 }
 
 type TransactionSnapshot = {
@@ -67,16 +71,25 @@ function asRecord(value: unknown): Record<string, unknown> {
     : {}
 }
 
-function readPaymentSnapshot(snapshot: TransactionSnapshot, phone: string, amount: number): ActivePayment {
+function readPaymentSnapshot(
+  snapshot: TransactionSnapshot,
+  phone: string,
+  amount: number,
+  customerAccountReference: string,
+): ActivePayment {
   const metadata = asRecord(snapshot.metadata)
   return {
     id: snapshot.id,
     phone,
     amount,
+    customerAccountReference,
     status: snapshot.status,
     receipt: typeof metadata.mpesa_receipt_number === 'string' ? metadata.mpesa_receipt_number : null,
     transactionDate: typeof metadata.mpesa_transaction_date === 'string' ? metadata.mpesa_transaction_date : snapshot.processed_at,
     resultDescription: typeof metadata.provider_result_description === 'string' ? metadata.provider_result_description : null,
+    resultCode: typeof metadata.provider_result_code === 'string' || typeof metadata.provider_result_code === 'number'
+      ? String(metadata.provider_result_code)
+      : null,
   }
 }
 
@@ -98,8 +111,11 @@ export function RequestPayment() {
   const [customerAccountReference, setCustomerAccountReference] = useState('')
   const [loading, setLoading] = useState(true)
   const [submitting, setSubmitting] = useState(false)
+  const [submittingPayment, setSubmittingPayment] = useState<{ phone: string; amount: number } | null>(null)
   const [error, setError] = useState('')
   const [activePayment, setActivePayment] = useState<ActivePayment | null>(null)
+  const [networkError, setNetworkError] = useState(false)
+  const [statusError, setStatusError] = useState('')
   const [pollPaused, setPollPaused] = useState(false)
   const [statusCheckKey, setStatusCheckKey] = useState(0)
   const [idempotencyKey, setIdempotencyKey] = useState(() => newIdempotencyKey())
@@ -162,11 +178,38 @@ export function RequestPayment() {
   const canRequest = merchant?.approval_status === 'APPROVED' && Boolean(account)
 
   useEffect(() => {
+    function handleOffline() {
+      setNetworkError(true)
+    }
+    function handleOnline() {
+      setNetworkError(false)
+      setStatusError('')
+      setPollPaused(false)
+      setStatusCheckKey((key) => key + 1)
+    }
+    function handleVisible() {
+      if (document.visibilityState === 'visible') {
+        setPollPaused(false)
+        setStatusCheckKey((key) => key + 1)
+      }
+    }
+    window.addEventListener('offline', handleOffline)
+    window.addEventListener('online', handleOnline)
+    document.addEventListener('visibilitychange', handleVisible)
+    return () => {
+      window.removeEventListener('offline', handleOffline)
+      window.removeEventListener('online', handleOnline)
+      document.removeEventListener('visibilitychange', handleVisible)
+    }
+  }, [])
+
+  useEffect(() => {
     const payment = activePayment
     if (!payment || !['INITIATED', 'PENDING'].includes(payment.status)) return
     const paymentId = payment.id
     const paymentPhone = payment.phone
     const paymentAmount = payment.amount
+    const paymentAccountReference = payment.customerAccountReference
     if (pollPaused) return
     let active = true
     let attempts = 0
@@ -174,6 +217,10 @@ export function RequestPayment() {
 
     async function refreshStatus() {
       if (!supabase || !active) return
+      if (!navigator.onLine) {
+        setNetworkError(true)
+        return
+      }
       const { data, error: refreshError } = await supabase
         .from('transactions')
         .select('id,status,metadata,processed_at')
@@ -182,11 +229,18 @@ export function RequestPayment() {
       if (!active) return
       if (refreshError) {
         console.error('Unable to refresh payment status', refreshError)
-        setError('Could not refresh payment status. You can check again from this screen.')
+        setStatusError('Unable to update payment status. Check your connection or transaction history.')
         return
       }
+      setNetworkError(false)
+      setStatusError('')
       if (data && isTransactionStatus(data.status)) {
-        const nextPayment = readPaymentSnapshot(data as TransactionSnapshot, paymentPhone, paymentAmount)
+        const nextPayment = readPaymentSnapshot(
+          data as TransactionSnapshot,
+          paymentPhone,
+          paymentAmount,
+          paymentAccountReference,
+        )
         setActivePayment((current) => {
           if (
             !current
@@ -249,8 +303,10 @@ export function RequestPayment() {
     setError('')
     const requestedPhone = normalizePhoneInput(phone)
     const requestedAmount = Number(amount)
+    setSubmittingPayment({ phone: requestedPhone, amount: requestedAmount })
     let data: Record<string, unknown> | null = null
     let sendError: unknown = null
+    let requestTimeout = 0
     try {
       const requestResult = await Promise.race([
         supabase.functions.invoke('initiate-stk-push', {
@@ -270,13 +326,15 @@ export function RequestPayment() {
           },
         }),
         new Promise<never>((_, reject) => {
-          window.setTimeout(() => reject(new Error('The payment request timed out. Check transaction history before retrying.')), 20000)
+          requestTimeout = window.setTimeout(() => reject(new Error('The payment request timed out. Check transaction history before retrying.')), 20000)
         }),
       ])
       data = requestResult.data as Record<string, unknown> | null
       sendError = requestResult.error
     } catch (timeoutError) {
       sendError = timeoutError
+    } finally {
+      window.clearTimeout(requestTimeout)
     }
     inFlight.current = false
     setSubmitting(false)
@@ -299,7 +357,11 @@ export function RequestPayment() {
           // Keep the original Edge Function error.
         }
       }
-      setError(detail)
+      setSubmittingPayment(null)
+      const lowerDetail = detail.toLowerCase()
+      setError(lowerDetail.includes('timeout') || lowerDetail.includes('network')
+        ? 'Connection problem. We could not confirm whether Safaricom received the request. Check transaction history before retrying.'
+        : detail)
       return
     }
 
@@ -307,20 +369,20 @@ export function RequestPayment() {
       ? data.transaction as Record<string, unknown>
       : null
     if (!transaction || typeof transaction.id !== 'string' || typeof data?.provider_request_id !== 'string') {
+      setSubmittingPayment(null)
       setError('Safaricom did not return a confirmed checkout reference. Check transaction history before retrying.')
       return
     }
 
-    setActivePayment({
+    setActivePayment(readPaymentSnapshot({
       id: transaction.id,
-      phone: requestedPhone,
-      amount: requestedAmount,
       status: 'PENDING',
-      receipt: null,
-      transactionDate: null,
-      resultDescription: null,
-    })
+      metadata: transaction.metadata,
+      processed_at: typeof transaction.processed_at === 'string' ? transaction.processed_at : null,
+    }, requestedPhone, requestedAmount, customerAccountReference))
+    setSubmittingPayment(null)
     setPollPaused(false)
+    setNetworkError(false)
     setPhone('')
     setAmount('')
     setCustomerAccountReference('')
@@ -329,6 +391,7 @@ export function RequestPayment() {
 
   function startNewPayment() {
     setActivePayment(null)
+    setSubmittingPayment(null)
     setError('')
     setPollPaused(false)
     setPhone('')
@@ -341,6 +404,7 @@ export function RequestPayment() {
     if (!activePayment) return
     setPhone(activePayment.phone)
     setAmount(String(activePayment.amount))
+    setCustomerAccountReference(activePayment.customerAccountReference)
     setActivePayment(null)
     setError('')
     setPollPaused(false)
@@ -349,15 +413,21 @@ export function RequestPayment() {
 
   async function checkStatusNow() {
     setError('')
+    setStatusError('')
+    setNetworkError(false)
     setPollPaused(false)
     setStatusCheckKey((key) => key + 1)
   }
 
   const pending = activePayment && ['INITIATED', 'PENDING'].includes(activePayment.status)
-  const failed = activePayment && ['FAILED', 'REVERSED'].includes(activePayment.status)
-  const cancelled = activePayment?.status === 'CANCELLED'
-  const timedOut = activePayment?.status === 'TIMEOUT'
   const success = activePayment?.status === 'SUCCESS'
+  const rejected = Boolean(activePayment && ['FAILED', 'CANCELLED', 'TIMEOUT', 'REVERSED'].includes(activePayment.status))
+  const failureMessage = activePayment
+    ? getPaymentFailureMessage(activePayment.status, activePayment.resultCode, activePayment.resultDescription)
+    : null
+  const paymentSummary = activePayment ?? (submittingPayment
+    ? { ...submittingPayment, id: null }
+    : null)
 
   return (
     <section className="mx-auto max-w-3xl">
@@ -370,74 +440,134 @@ export function RequestPayment() {
         <div className="grid min-h-64 place-items-center rounded-3xl border border-[#e1eae4] bg-white">
           <LoaderCircle className="animate-spin text-[#008a45]" size={36} aria-label="Loading payment setup" />
         </div>
-      ) : activePayment ? (
-        <section aria-live="polite" className="rounded-3xl border border-[#e1eae4] bg-white p-6 shadow-sm sm:p-8">
-          {pending && (
-            <>
-              <div className="flex items-center gap-3 text-[#006b36]">
-                <LoaderCircle className="animate-spin" size={30} />
-                <h2 className="text-2xl font-extrabold">Waiting for customer confirmation…</h2>
+      ) : paymentSummary ? (
+        <section aria-live="polite" className="overflow-hidden rounded-3xl border border-[#e1eae4] bg-white shadow-sm">
+          <div className="border-b border-[#e7eee9] bg-[#fbfdfb] p-5 sm:p-7">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="text-xs font-extrabold uppercase tracking-[0.16em] text-[#08783e]">STARPay — LIVE PAYMENT</p>
+                <h2 className="mt-1 text-2xl font-extrabold text-[#10251a] sm:text-3xl">Payment process</h2>
               </div>
-              <p className="mt-5 text-lg leading-7 text-[#35483c]">Payment request sent. Ask the customer to check their phone.</p>
-              <p className="mt-4 text-base text-[#526158]">{activePayment.phone} · KES {activePayment.amount.toLocaleString()}</p>
-              {pollPaused && (
-                <p className="mt-4 rounded-xl bg-[#fff9e8] p-4 text-base leading-6 text-[#715620]">
-                  Payment confirmation is taking longer than expected. Check transaction status before trying again.
-                </p>
-              )}
-              {error && <p role="alert" className="mt-4 rounded-xl bg-red-50 p-4 text-base text-red-700">{error}</p>}
-              <button type="button" onClick={() => void checkStatusNow()} className="mt-6 min-h-12 w-full rounded-xl border-2 border-[#008a45] text-base font-bold text-[#006b36]">
-                Check payment status
-              </button>
-            </>
-          )}
-          {success && (
-            <>
-              <div className="flex items-center gap-3 text-[#168a45]">
-                <CheckCircle2 size={34} />
-                <h2 className="text-2xl font-extrabold">PAYMENT RECEIVED SUCCESSFULLY</h2>
+              <span className={`rounded-full px-3 py-1.5 text-xs font-bold ${pending || submitting ? 'bg-[#edf7f1] text-[#08783e]' : success ? 'bg-[#e7f6ec] text-[#08783e]' : 'bg-[#fff4e0] text-[#8b5a0a]'}`}>
+                {submitting ? 'Sending request' : success ? 'Payment confirmed' : rejected ? 'Request resolved' : 'Live workflow'}
+              </span>
+            </div>
+            <div className="mt-5 grid gap-3 rounded-2xl bg-[#f4f7f5] p-4 sm:grid-cols-2 sm:p-5">
+              <div className="min-w-0">
+                <p className="text-xs font-bold uppercase tracking-wider text-[#69786f]">Customer phone number</p>
+                <p className="mt-1 break-all text-lg font-extrabold text-[#10251a]">{paymentSummary.phone}</p>
               </div>
-              <dl className="mt-6 space-y-3 text-lg">
-                <div className="flex justify-between gap-4"><dt className="text-[#526158]">Amount received</dt><dd className="font-extrabold">KES {activePayment.amount.toLocaleString()}</dd></div>
-                <div className="flex justify-between gap-4"><dt className="text-[#526158]">Customer phone</dt><dd className="font-bold">{activePayment.phone}</dd></div>
-                <div className="flex justify-between gap-4"><dt className="text-[#526158]">M-PESA receipt</dt><dd className="font-bold">{activePayment.receipt ?? 'Receipt details are being updated'}</dd></div>
-                <div className="flex justify-between gap-4"><dt className="text-[#526158]">Transaction time</dt><dd className="text-right font-bold">{formatDarajaTransactionDate(activePayment.transactionDate)}</dd></div>
-              </dl>
-              <button type="button" onClick={startNewPayment} className="mt-8 min-h-14 w-full rounded-xl bg-[#008a45] text-lg font-extrabold text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#006b36]">
-                NEW PAYMENT
-              </button>
-            </>
-          )}
-          {failed && (
-            <div className="text-center">
-              <CircleAlert className="mx-auto text-[#d93025]" size={38} />
-              <h2 className="mt-3 text-2xl font-extrabold text-[#202124]">Payment was not completed</h2>
-              <p className="mt-2 text-base leading-6 text-[#526158]">
-                {activePayment.resultDescription || 'No payment was recorded as successful. Check the customer phone, then try again.'}
-              </p>
-              <div className="mt-7 grid gap-3 sm:grid-cols-2">
-                <button type="button" onClick={retryPayment} className="min-h-14 rounded-xl bg-[#008a45] text-base font-extrabold text-white">TRY AGAIN</button>
-                <button type="button" onClick={startNewPayment} className="min-h-14 rounded-xl border-2 border-[#008a45] text-base font-extrabold text-[#006b36]">BACK TO PAYMENT FORM</button>
+              <div className="min-w-0 sm:text-right">
+                <p className="text-xs font-bold uppercase tracking-wider text-[#69786f]">Payment amount</p>
+                <p className="mt-1 text-2xl font-extrabold text-[#10251a]">{formatKes(paymentSummary.amount)}</p>
+              </div>
+              <div className="min-w-0 border-t border-[#e1eae4] pt-3 sm:col-span-2">
+                <p className="text-xs font-bold uppercase tracking-wider text-[#69786f]">Transaction reference</p>
+                <p className="mt-1 break-all font-mono text-sm font-bold text-[#35483c]">{activePayment?.id ?? 'Creating secure transaction reference…'}</p>
               </div>
             </div>
-          )}
-          {cancelled && (
-            <div className="text-center">
-              <CircleAlert className="mx-auto text-[#a06a12]" size={38} />
-              <h2 className="mt-3 text-2xl font-extrabold text-[#202124]">Customer cancelled the payment.</h2>
-              <div className="mt-7 grid gap-3 sm:grid-cols-2">
-                <button type="button" onClick={retryPayment} className="min-h-14 rounded-xl bg-[#008a45] text-base font-extrabold text-white">TRY AGAIN</button>
-                <button type="button" onClick={startNewPayment} className="min-h-14 rounded-xl border-2 border-[#008a45] text-base font-extrabold text-[#006b36]">BACK TO PAYMENT FORM</button>
-              </div>
-            </div>
-          )}
-          {timedOut && (
-            <div className="text-center">
-              <CircleAlert className="mx-auto text-[#a06a12]" size={38} />
-              <h2 className="mt-3 text-2xl font-extrabold text-[#202124]">Payment confirmation is taking longer than expected. Check transaction status before trying again.</h2>
-              <button type="button" onClick={() => void checkStatusNow()} className="mt-7 min-h-14 w-full rounded-xl border-2 border-[#008a45] text-lg font-extrabold text-[#006b36]">CHECK STATUS</button>
-            </div>
-          )}
+          </div>
+
+          <div className="p-5 sm:p-7">
+            <ol className="space-y-0">
+              <li className="grid grid-cols-[2rem_1fr] gap-3">
+                <div className="flex flex-col items-center">
+                  <span className={`grid h-8 w-8 place-items-center rounded-full ${submitting ? 'bg-[#edf7f1] text-[#08783e]' : 'bg-[#e7f6ec] text-[#08783e]'}`}>
+                    {submitting ? <LoaderCircle size={18} className="animate-spin" /> : <CircleCheck size={18} />}
+                  </span>
+                  <span className="my-1 min-h-6 w-0.5 flex-1 bg-[#dce6df]" />
+                </div>
+                <div className="pb-6">
+                  <h3 className="font-extrabold text-[#10251a]">{submitting ? 'Sending payment request…' : 'Request sent to Safaricom'}</h3>
+                  <p className="mt-1 text-sm leading-6 text-[#526158]">{submitting ? 'Securely submitting your request.' : 'STK request accepted.'}</p>
+                </div>
+              </li>
+              <li className="grid grid-cols-[2rem_1fr] gap-3">
+                <div className="flex flex-col items-center">
+                  <span className={`grid h-8 w-8 place-items-center rounded-full ${submitting ? 'bg-[#f0f3f1] text-[#8a958e]' : 'bg-[#edf7f1] text-[#08783e]'}`}>
+                    <Smartphone size={17} />
+                  </span>
+                  <span className="my-1 min-h-6 w-0.5 flex-1 bg-[#dce6df]" />
+                </div>
+                <div className="pb-6">
+                  <h3 className="font-extrabold text-[#10251a]">Customer phone prompt</h3>
+                  <p className="mt-1 text-sm leading-6 text-[#526158]">
+                    {submitting ? 'Waiting for Safaricom to accept the request.' : 'Please check the customer phone and enter the M-PESA PIN to complete payment.'}
+                  </p>
+                </div>
+              </li>
+              <li className="grid grid-cols-[2rem_1fr] gap-3">
+                <div className="flex flex-col items-center">
+                  <span className={`grid h-8 w-8 place-items-center rounded-full ${pending ? 'bg-[#fff4e0] text-[#a06a12]' : submitting ? 'bg-[#f0f3f1] text-[#8a958e]' : success ? 'bg-[#e7f6ec] text-[#08783e]' : 'bg-[#f0f3f1] text-[#8a958e]'}`}>
+                    {pending ? <LoaderCircle size={18} className="animate-spin" /> : <Clock3 size={17} />}
+                  </span>
+                  <span className="my-1 min-h-6 w-0.5 flex-1 bg-[#dce6df]" />
+                </div>
+                <div className="pb-6">
+                  <h3 className="font-extrabold text-[#10251a]">Waiting for customer</h3>
+                  <p className="mt-1 text-sm leading-6 text-[#526158]">
+                    Complete the payment on the phone. STARPay checks the verified transaction status automatically.
+                  </p>
+                </div>
+              </li>
+              <li className="grid grid-cols-[2rem_1fr] gap-3">
+                <span className={`grid h-8 w-8 place-items-center rounded-full ${success ? 'bg-[#08783e] text-white' : rejected ? 'bg-[#fdeaea] text-[#b42318]' : 'bg-[#f0f3f1] text-[#8a958e]'}`}>
+                  {success ? <CheckCircle2 size={19} /> : rejected ? <CircleAlert size={18} /> : <span className="text-sm font-bold">4</span>}
+                </span>
+                <div>
+                  {success ? (
+                    <>
+                      <h3 className="text-lg font-extrabold text-[#08783e]">PAYMENT SUCCESSFUL</h3>
+                      <dl className="mt-4 space-y-3 rounded-xl bg-[#edf7f1] p-4 text-sm">
+                        <div className="flex flex-wrap justify-between gap-2"><dt className="text-[#526158]">Customer</dt><dd className="font-bold">{activePayment.phone}</dd></div>
+                        <div className="flex flex-wrap justify-between gap-2"><dt className="text-[#526158]">Amount paid</dt><dd className="font-extrabold">{formatKes(activePayment.amount)}</dd></div>
+                        <div className="flex flex-wrap justify-between gap-2"><dt className="text-[#526158]">M-PESA receipt</dt><dd className="break-all font-bold">{activePayment.receipt ?? 'Receipt details are being updated'}</dd></div>
+                        <div className="flex flex-wrap justify-between gap-2"><dt className="text-[#526158]">Completed</dt><dd className="text-right font-bold">{formatDarajaTransactionDate(activePayment.transactionDate)}</dd></div>
+                        <div className="flex flex-wrap justify-between gap-2"><dt className="text-[#526158]">Transaction reference</dt><dd className="break-all font-mono text-xs font-bold">{activePayment.id}</dd></div>
+                      </dl>
+                      <div className="mt-5 grid gap-3 sm:grid-cols-3">
+                        <button type="button" onClick={startNewPayment} className="min-h-12 rounded-xl bg-[#08783e] px-4 text-sm font-extrabold text-white">NEW PAYMENT</button>
+                        <button type="button" onClick={() => window.print()} className="min-h-12 rounded-xl border border-[#dce6df] px-4 text-sm font-bold text-[#35483c]">VIEW RECEIPT</button>
+                        <Link to="/dashboard" className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl border border-[#dce6df] px-4 text-sm font-bold text-[#35483c]"><Home size={16} /> DASHBOARD</Link>
+                      </div>
+                    </>
+                  ) : rejected && failureMessage ? (
+                    <div className="rounded-xl border border-[#f2d9a5] bg-[#fff9e8] p-4">
+                      <h3 className="font-extrabold text-[#715620]">{failureMessage.title}</h3>
+                      <p className="mt-1 text-sm leading-6 text-[#715620]">{failureMessage.message}</p>
+                      <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                        <button type="button" onClick={retryPayment} className="min-h-12 rounded-xl bg-[#08783e] text-sm font-extrabold text-white">TRY AGAIN</button>
+                        <button type="button" onClick={retryPayment} className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl border border-[#dce6df] bg-white text-sm font-bold text-[#35483c]"><ArrowLeft size={16} /> BACK TO PAYMENT</button>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <h3 className="font-extrabold text-[#10251a]">{submitting ? 'Payment request in progress' : 'Payment confirmation pending'}</h3>
+                      <p className="mt-1 text-sm leading-6 text-[#526158]">
+                        {submitting ? 'We will show the result as soon as the initiation response is received.' : 'Do not send a duplicate request. Ask the customer to check their phone.'}
+                      </p>
+                      {networkError && (
+                        <p role="status" className="mt-3 rounded-xl bg-[#fff9e8] p-3 text-sm leading-6 text-[#715620]">
+                          Connection interrupted. The transaction remains unconfirmed; STARPay will check again when connectivity returns. Do not retry until its status is verified.
+                        </p>
+                      )}
+                      {statusError && <p role="status" className="mt-3 rounded-xl bg-[#fff9e8] p-3 text-sm leading-6 text-[#715620]">{statusError}</p>}
+                      {pollPaused && (
+                        <p className="mt-3 rounded-xl bg-[#fff9e8] p-3 text-sm leading-6 text-[#715620]">
+                          Confirmation is taking longer than expected. Check the transaction status before trying again.
+                        </p>
+                      )}
+                      {!submitting && activePayment && (
+                        <button type="button" onClick={() => void checkStatusNow()} className="mt-4 min-h-12 w-full rounded-xl border-2 border-[#008a45] text-sm font-bold text-[#006b36]">
+                          CHECK PAYMENT STATUS
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
+              </li>
+            </ol>
+          </div>
         </section>
       ) : !canRequest ? (
         <div className="rounded-3xl border border-[#f2d9a5] bg-white p-6 text-lg leading-7 text-[#715620]">
@@ -554,9 +684,26 @@ export function RequestPayment() {
             disabled={submitting}
             className="mt-8 inline-flex min-h-16 w-full items-center justify-center gap-3 rounded-xl bg-[#008a45] px-5 text-xl font-extrabold text-white shadow-sm transition-colors hover:bg-[#006b36] focus-visible:outline focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-[#006b36] disabled:cursor-wait disabled:opacity-60"
           >
-            {submitting ? <><LoaderCircle className="animate-spin" size={24} /> SENDING…</> : <><Send size={23} /> SEND STK PUSH</>}
+            {submitting ? <><LoaderCircle className="animate-spin" size={24} /> SENDING…</> : <><Send size={23} /> REQUEST PAYMENT</>}
           </button>
         </form>
+      )}
+      {success && activePayment && (
+        <article className="starpay-print-receipt" aria-label="STARPay payment receipt">
+          <p className="text-sm font-extrabold uppercase tracking-widest text-[#08783e]">STARPay · Star Tech Africa Technologies</p>
+          <h2 className="mt-4 text-3xl font-extrabold text-[#10251a]">Payment receipt</h2>
+          <p className="mt-2 text-sm text-[#69786f]">Verified M-PESA collection</p>
+          <dl className="mt-8 space-y-4">
+            <div><dt>Merchant</dt><dd>{merchant?.business_name ?? 'STARPay merchant'}</dd></div>
+            <div><dt>Amount received</dt><dd>{formatKes(activePayment.amount)}</dd></div>
+            <div><dt>Customer phone</dt><dd>{activePayment.phone}</dd></div>
+            <div><dt>M-PESA receipt</dt><dd>{activePayment.receipt ?? 'Receipt details unavailable'}</dd></div>
+            <div><dt>Transaction reference</dt><dd>{activePayment.id}</dd></div>
+            <div><dt>Payment time</dt><dd>{formatDarajaTransactionDate(activePayment.transactionDate)}</dd></div>
+            <div><dt>Status</dt><dd>SUCCESSFUL</dd></div>
+          </dl>
+          <p className="mt-10 border-t border-[#dce6df] pt-4 text-xs text-[#69786f]">Generated by STARPay. This receipt reflects the verified transaction status recorded by Safaricom.</p>
+        </article>
       )}
     </section>
   )

@@ -18,6 +18,8 @@ describe('Kenya report ranges', () => {
     const range = getReportRange('MONTHLY', '2026-12-01', '', '')
     expect(formatLocalInputDate(range.start)).toBe('2026-12-01')
     expect(formatLocalInputDate(range.endExclusive)).toBe('2027-01-01')
+    expect(formatLocalInputDate(range.previousStart)).toBe('2026-11-01')
+    expect(formatLocalInputDate(range.previousEnd)).toBe('2026-12-01')
   })
 
   it('includes both custom dates', () => {

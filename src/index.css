@@ -33,3 +33,44 @@ input {
   background-size: 36px 36px;
   mask-image: linear-gradient(to right, black, transparent 70%);
 }
+
+.starpay-print-receipt {
+  display: none;
+}
+
+.starpay-print-receipt dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  border-bottom: 1px solid #e1eae4;
+  padding-bottom: 0.75rem;
+}
+
+.starpay-print-receipt dt {
+  color: #526158;
+}
+
+.starpay-print-receipt dd {
+  overflow-wrap: anywhere;
+  font-weight: 700;
+  text-align: right;
+}
+
+@media print {
+  body * {
+    visibility: hidden !important;
+  }
+
+  .starpay-print-receipt,
+  .starpay-print-receipt * {
+    visibility: visible !important;
+  }
+
+  .starpay-print-receipt {
+    position: absolute;
+    inset: 0;
+    display: block !important;
+    padding: 2rem;
+    background: white;
+  }
+}

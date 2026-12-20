@@ -70,7 +70,9 @@ export function getReportRange(
 
   const duration = endExclusive.getTime() - start.getTime()
   const previousEnd = new Date(start)
-  const previousStart = new Date(start.getTime() - duration)
+  const previousStart = mode === 'MONTHLY'
+    ? new Date(Date.UTC(base.getUTCFullYear(), base.getUTCMonth() - 1, 1, -3, 0, 0))
+    : new Date(start.getTime() - duration)
   return { start, endExclusive, previousStart, previousEnd, title }
 }
 
