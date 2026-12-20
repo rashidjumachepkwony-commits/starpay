@@ -169,7 +169,7 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
                 </button>
               </span>
             </label>
-            <p className="text-sm text-[#526158]">Keep me signed in on this device. STARPay stores the login session securely and only remembers your email.</p>
+            <p className="text-sm text-[#526158]">Stay signed in on this device: STARPay keeps a secure session so the app opens to payments next time. Your password is never stored.</p>
             {error && <p className="rounded-xl bg-red-50 p-3 text-sm text-red-700">{error}</p>}
             <button disabled={submitting || !isSupabaseConfigured} className="h-14 w-full rounded-xl bg-[#008a45] text-lg font-extrabold text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#006b36] disabled:cursor-not-allowed disabled:opacity-50">
               {submitting ? 'Signing in…' : 'LOGIN'}

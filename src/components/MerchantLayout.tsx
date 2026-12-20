@@ -79,9 +79,15 @@ export function MerchantLayout() {
       setError('Payment service is not configured.')
       return
     }
-    const { error: logoutError } = await supabase.auth.signOut()
+    const { error: logoutError } = await supabase.auth.signOut({ scope: 'local' })
     if (logoutError) {
       console.error('Unable to sign out', logoutError)
+      setError('Could not sign out. Please try again.')
+      return
+    }
+    const { data: { session }, error: sessionError } = await supabase.auth.getSession()
+    if (sessionError || session) {
+      console.error('Unable to verify sign out', sessionError ?? new Error('Session remains after local sign out'))
       setError('Could not sign out. Please try again.')
       return
     }
