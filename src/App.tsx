@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import {
   ArrowRight,
   BarChart3,
@@ -19,16 +19,17 @@ import { BrowserRouter, Link, Navigate, Route, Routes, useLocation } from 'react
 import { AuthProvider } from './auth/AuthContext'
 import { ProtectedRoute } from './auth/ProtectedRoute'
 import { AuthPage } from './components/AuthPage'
-import { AdminLoginPage } from './components/AdminLoginPage'
 import { ForgotPasswordPage, UpdatePasswordPage } from './components/PasswordRecoveryPages'
-import { Dashboard } from './components/Dashboard'
-import { PaymentSettings } from './components/PaymentSettings'
-import { RequestPayment } from './components/RequestPayment'
-import { TransactionsPage } from './components/TransactionsPage'
-import { AdminArea } from './components/AdminArea'
 import { MerchantLayout } from './components/MerchantLayout'
 import { useAuth } from './auth/AuthContext'
 import { InstallPrompt } from './components/InstallPrompt'
+
+const AdminLoginPage = lazy(() => import('./components/AdminLoginPage').then((module) => ({ default: module.AdminLoginPage })))
+const Dashboard = lazy(() => import('./components/Dashboard').then((module) => ({ default: module.Dashboard })))
+const PaymentSettings = lazy(() => import('./components/PaymentSettings').then((module) => ({ default: module.PaymentSettings })))
+const RequestPayment = lazy(() => import('./components/RequestPayment').then((module) => ({ default: module.RequestPayment })))
+const TransactionsPage = lazy(() => import('./components/TransactionsPage').then((module) => ({ default: module.TransactionsPage })))
+const AdminArea = lazy(() => import('./components/AdminArea').then((module) => ({ default: module.AdminArea })))
 
 const navItems = [
   ['Features', 'features'],
@@ -317,25 +318,27 @@ export default function App() {
       <BrowserRouter>
         <Header />
         <InstallPrompt />
-        <Routes>
-          <Route path="/" element={<EntryRedirect />} />
-          <Route path="/welcome" element={<LandingPage />} />
-          <Route path="/login" element={<AuthPage mode="login" />} />
-          <Route path="/admin-login" element={<AdminLoginPage />} />
-          <Route path="/register" element={<AuthPage mode="register" />} />
-          <Route path="/forgot-password" element={<ForgotPasswordPage />} />
-          <Route path="/update-password" element={<UpdatePasswordPage />} />
-          <Route path="/admin" element={<AdminArea />} />
-          <Route element={<ProtectedRoute />}>
-            <Route element={<MerchantLayout />}>
-              <Route path="/dashboard" element={<Dashboard />} />
-              <Route path="/settings/payment" element={<PaymentSettings />} />
-              <Route path="/request-payment" element={<RequestPayment />} />
-              <Route path="/transactions" element={<TransactionsPage />} />
+        <Suspense fallback={<main className="grid min-h-[calc(100vh-72px)] place-items-center bg-[#f5f8f6]" aria-label="Loading"><div className="h-9 w-9 animate-spin rounded-full border-4 border-[#dce8e0] border-t-[#008a45]" /></main>}>
+          <Routes>
+            <Route path="/" element={<EntryRedirect />} />
+            <Route path="/welcome" element={<LandingPage />} />
+            <Route path="/login" element={<AuthPage mode="login" />} />
+            <Route path="/admin-login" element={<AdminLoginPage />} />
+            <Route path="/register" element={<AuthPage mode="register" />} />
+            <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+            <Route path="/update-password" element={<UpdatePasswordPage />} />
+            <Route path="/admin" element={<AdminArea />} />
+            <Route element={<ProtectedRoute />}>
+              <Route element={<MerchantLayout />}>
+                <Route path="/dashboard" element={<Dashboard />} />
+                <Route path="/settings/payment" element={<PaymentSettings />} />
+                <Route path="/request-payment" element={<RequestPayment />} />
+                <Route path="/transactions" element={<TransactionsPage />} />
+              </Route>
             </Route>
-          </Route>
-          <Route path="*" element={<EntryRedirect />} />
-        </Routes>
+            <Route path="*" element={<EntryRedirect />} />
+          </Routes>
+        </Suspense>
         <Footer />
       </BrowserRouter>
     </AuthProvider>

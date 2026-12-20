@@ -59,40 +59,24 @@ export function Dashboard() {
           .maybeSingle<PaymentAccount>()
         if (active) setPaymentAccount(accountData)
 
-        const now = new Date()
-        const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate())
-        const startOfWeek = new Date(now.getFullYear(), now.getMonth(), now.getDate() - now.getDay())
-        const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1)
-
-        const queries = [
-          client.from('transactions').select('id', { count: 'exact' })
-            .eq('merchant_id', merchantData.id)
-            .eq('status', 'SUCCESS')
-            .gte('created_at', startOfDay.toISOString()),
-          client.from('transactions').select('id', { count: 'exact' })
-            .eq('merchant_id', merchantData.id)
-            .eq('status', 'SUCCESS')
-            .gte('created_at', startOfWeek.toISOString()),
-          client.from('transactions').select('id', { count: 'exact' })
-            .eq('merchant_id', merchantData.id)
-            .eq('status', 'SUCCESS')
-            .gte('created_at', startOfMonth.toISOString()),
-          client.from('transactions')
+        const [summaryResult, recentResult] = await Promise.all([
+          client.rpc('get_merchant_dashboard_summary', { p_merchant_id: merchantData.id }).maybeSingle(),
+          client
+            .from('transactions')
             .select('id,customer_phone,amount,description,status,created_at')
             .eq('merchant_id', merchantData.id)
             .order('created_at', { ascending: false })
             .limit(5),
-        ]
-
-        const [todayRes, weekRes, monthRes, recentRes] = await Promise.all(queries)
+        ])
 
         if (active) {
-          setStats({
-            today: { count: todayRes.count ?? 0, amount: null },
-            week: { count: weekRes.count ?? 0, amount: null },
-            month: { count: monthRes.count ?? 0, amount: null },
-          })
-          setRecentTx(recentRes.data ?? [])
+          const summary = summaryResult.data as Record<string, number> | null
+          setStats(summary ? {
+            today: { count: Number(summary.today_count ?? 0), amount: null },
+            week: { count: Number(summary.week_count ?? 0), amount: null },
+            month: { count: Number(summary.month_count ?? 0), amount: null },
+          } : { today: { count: 0, amount: null }, week: { count: 0, amount: null }, month: { count: 0, amount: null } })
+          setRecentTx(recentResult.data ?? [])
         }
       }
       setLoading(false)

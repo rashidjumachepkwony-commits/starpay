@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { ArrowLeft, Download, Search, X } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
@@ -39,6 +39,7 @@ export function TransactionsPage() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [search, setSearch] = useState('')
+  const [searchQuery, setSearchQuery] = useState('')
   const [filter, setFilter] = useState<TransactionFilter>('ALL')
   const [dateFrom, setDateFrom] = useState('')
   const [dateTo, setDateTo] = useState('')
@@ -46,6 +47,15 @@ export function TransactionsPage() {
   const [maxAmount, setMaxAmount] = useState('')
   const [page, setPage] = useState(1)
   const [selectedTx, setSelectedTx] = useState<TransactionRow | null>(null)
+  const [totalCount, setTotalCount] = useState(0)
+
+  useEffect(() => {
+    const timeout = window.setTimeout(() => {
+      setSearchQuery(search.trim())
+      setPage(1)
+    }, 250)
+    return () => window.clearTimeout(timeout)
+  }, [search])
 
   useEffect(() => {
     let active = true
@@ -59,7 +69,7 @@ export function TransactionsPage() {
 
       let query = supabase
         .from('transactions')
-        .select('id,merchant_id,customer_phone,amount,description,account_reference,payment_type,business_shortcode,status,created_at,processed_at,metadata')
+        .select('id,merchant_id,customer_phone,amount,description,account_reference,payment_type,business_shortcode,status,created_at,processed_at,metadata', { count: 'exact' })
         .order('created_at', { ascending: false })
 
       if (filter === 'PENDING') query = query.eq('status', 'PENDING').or('status.eq.INITIATED')
@@ -71,39 +81,34 @@ export function TransactionsPage() {
       if (dateTo) query = query.lte('created_at', new Date(`${dateTo}T23:59:59+03:00`).toISOString())
       if (minAmount && Number.isFinite(Number(minAmount))) query = query.gte('amount', Number(minAmount))
       if (maxAmount && Number.isFinite(Number(maxAmount))) query = query.lte('amount', Number(maxAmount))
+      if (searchQuery) {
+        const term = searchQuery.replaceAll(',', '').replaceAll('.', '')
+        query = query.or(`customer_phone.ilike.%${term}%,description.ilike.%${term}%,account_reference.ilike.%${term}%,id.ilike.%${term}%`)
+      }
 
-      const { data, error: loadError } = await query
+      const from = (page - 1) * PAGE_SIZE
+      const { data, count, error: loadError } = await query.range(from, from + PAGE_SIZE - 1)
       if (!active) return
       if (loadError) {
         setError(loadError.message)
       } else {
         setTransactions((data ?? []) as TransactionRow[])
+        setTotalCount(count ?? 0)
       }
       setLoading(false)
     }
 
     void load()
     return () => { active = false }
-  }, [filter, dateFrom, dateTo, minAmount, maxAmount])
+  }, [filter, dateFrom, dateTo, minAmount, maxAmount, page, searchQuery])
 
-  const filtered = useMemo(() => {
-    if (!search.trim()) return transactions
-    const term = search.trim().toLowerCase()
-    return transactions.filter((tx) =>
-      tx.customer_phone.toLowerCase().includes(term) ||
-      (tx.description ?? '').toLowerCase().includes(term) ||
-      (tx.account_reference ?? '').toLowerCase().includes(term) ||
-      tx.id.toLowerCase().includes(term)
-    )
-  }, [transactions, search])
-
-  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE))
+  const totalPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE))
   const currentPage = Math.min(page, totalPages)
-  const pageRows = filtered.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE)
+  const pageRows = transactions
 
   function exportCsv() {
     const header = ['ID', 'Date (EAT)', 'Phone', 'Amount (KES)', 'Payment method', 'Business shortcode', 'Description', 'Reference', 'Status']
-    const rows = filtered.map((tx) => [
+    const rows = transactions.map((tx) => [
       tx.id,
       formatDateTime(tx.created_at),
       tx.customer_phone,
@@ -144,7 +149,7 @@ export function TransactionsPage() {
             <p className="text-sm font-bold text-[#08783e]">Transactions</p>
             <h1 className="mt-1 text-3xl font-extrabold text-[#10251a]">Payment history</h1>
           </div>
-          <button onClick={exportCsv} disabled={filtered.length === 0} className="inline-flex h-11 items-center gap-2 rounded-xl border border-[#dce6df] bg-white px-4 text-sm font-bold text-[#35483c] disabled:opacity-50">
+          <button onClick={exportCsv} disabled={transactions.length === 0} className="inline-flex h-11 items-center gap-2 rounded-xl border border-[#dce6df] bg-white px-4 text-sm font-bold text-[#35483c] disabled:opacity-50">
             <Download size={16} /> Export CSV
           </button>
         </div>
@@ -229,7 +234,7 @@ export function TransactionsPage() {
             </section>
 
             <div className="mt-4 flex items-center justify-between text-sm text-[#69786f]">
-              <span>Page {currentPage} of {totalPages} · {filtered.length} transaction{filtered.length === 1 ? '' : 's'}</span>
+              <span>Page {currentPage} of {totalPages} · {totalCount} transaction{totalCount === 1 ? '' : 's'} · current page export</span>
               <div className="flex gap-2">
                 <button disabled={currentPage <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))} className="h-9 rounded-lg border border-[#dce6df] px-3 disabled:opacity-40">Previous</button>
                 <button disabled={currentPage >= totalPages} onClick={() => setPage((p) => Math.min(totalPages, p + 1))} className="h-9 rounded-lg border border-[#dce6df] px-3 disabled:opacity-40">Next</button>

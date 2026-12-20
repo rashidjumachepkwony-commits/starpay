@@ -170,6 +170,7 @@ export function RequestPayment() {
     if (pollPaused) return
     let active = true
     let attempts = 0
+    let timeoutId = 0
 
     async function refreshStatus() {
       if (!supabase || !active) return
@@ -200,19 +201,23 @@ export function RequestPayment() {
       }
     }
 
-    void refreshStatus()
-    const interval = window.setInterval(() => {
+    async function scheduleNext() {
+      if (!active) return
+      await refreshStatus()
+      if (!active) return
       attempts += 1
-      if (attempts >= 40) {
-        window.clearInterval(interval)
+      if (attempts >= 24) {
         setPollPaused(true)
         return
       }
-      void refreshStatus()
-    }, 2000)
+      const delay = Math.min(8000, 2000 + (attempts - 1) * 750)
+      timeoutId = window.setTimeout(() => void scheduleNext(), delay)
+    }
+
+    void scheduleNext()
     return () => {
       active = false
-      window.clearInterval(interval)
+      window.clearTimeout(timeoutId)
     }
   }, [activePayment, pollPaused, statusCheckKey])
 
@@ -244,27 +249,44 @@ export function RequestPayment() {
     setError('')
     const requestedPhone = normalizePhoneInput(phone)
     const requestedAmount = Number(amount)
-    const { data, error: sendError } = await supabase.functions.invoke('initiate-stk-push', {
-      body: {
-        merchant_id: merchant.id,
-        customer_phone: requestedPhone,
-        amount: requestedAmount,
-        description: 'Payment',
-        ...(account.account_reference_mode === 'CUSTOMER_INPUT'
-          ? { account_reference: customerAccountReference }
-          : account.is_legacy_default
-            ? { account_reference: merchant.id }
-            : {}),
-        payment_account_id: account.id,
-        environment: account.environment,
-        idempotency_key: idempotencyKey,
-      },
-    })
+    let data: Record<string, unknown> | null = null
+    let sendError: unknown = null
+    try {
+      const requestResult = await Promise.race([
+        supabase.functions.invoke('initiate-stk-push', {
+          body: {
+            merchant_id: merchant.id,
+            customer_phone: requestedPhone,
+            amount: requestedAmount,
+            description: 'Payment',
+            ...(account.account_reference_mode === 'CUSTOMER_INPUT'
+              ? { account_reference: customerAccountReference }
+              : account.is_legacy_default
+                ? { account_reference: merchant.id }
+                : {}),
+            payment_account_id: account.id,
+            environment: account.environment,
+            idempotency_key: idempotencyKey,
+          },
+        }),
+        new Promise<never>((_, reject) => {
+          window.setTimeout(() => reject(new Error('The payment request timed out. Check transaction history before retrying.')), 20000)
+        }),
+      ])
+      data = requestResult.data as Record<string, unknown> | null
+      sendError = requestResult.error
+    } catch (timeoutError) {
+      sendError = timeoutError
+    }
     inFlight.current = false
     setSubmitting(false)
 
     if (sendError) {
-      let detail = sendError.message
+      let detail = sendError instanceof Error
+        ? sendError.message
+        : typeof sendError === 'object' && sendError !== null && 'message' in sendError
+          ? String((sendError as { message: unknown }).message)
+          : 'The payment request could not be completed.'
       const context = (sendError as unknown as { context?: Response }).context
       if (context && typeof context.json === 'function') {
         try {
@@ -281,7 +303,9 @@ export function RequestPayment() {
       return
     }
 
-    const transaction = data?.transaction
+    const transaction = data?.transaction && typeof data.transaction === 'object'
+      ? data.transaction as Record<string, unknown>
+      : null
     if (!transaction || typeof transaction.id !== 'string' || typeof data?.provider_request_id !== 'string') {
       setError('Safaricom did not return a confirmed checkout reference. Check transaction history before retrying.')
       return

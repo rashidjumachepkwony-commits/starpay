@@ -56,6 +56,7 @@ export async function assertReachableCallbackUrl(callbackUrl: string): Promise<v
 
 const tokenCache = new Map<string, { token: string; expiresAt: number }>()
 const TOKEN_EXPIRY_BUFFER_MS = 60_000
+const tokenRefreshes = new Map<string, Promise<string>>()
 
 export function basicAuthHeader(consumerKey: string, consumerSecret: string) {
   return `Basic ${btoa(`${consumerKey}:${consumerSecret}`)}`
@@ -69,24 +70,34 @@ export async function getAccessToken(consumerKey: string, consumerSecret: string
   if (cached && cached.expiresAt > now + TOKEN_EXPIRY_BUFFER_MS) {
     return cached.token
   }
+  const inFlight = tokenRefreshes.get(cacheKey)
+  if (inFlight) return inFlight
 
-  const response = await fetch(`${url}/oauth/v1/generate?grant_type=client_credentials`, {
-    method: 'GET',
-    headers: { Authorization: basicAuthHeader(consumerKey, consumerSecret) },
-  })
-  if (!response.ok) {
-    throw new Error(`Daraja OAuth failed: ${response.status}`)
+  const refresh = (async () => {
+    const response = await fetch(`${url}/oauth/v1/generate?grant_type=client_credentials`, {
+      method: 'GET',
+      headers: { Authorization: basicAuthHeader(consumerKey, consumerSecret) },
+    })
+    if (!response.ok) {
+      throw new Error(`Daraja OAuth failed: ${response.status}`)
+    }
+    const data = await response.json() as { access_token?: string; expires_in?: string }
+    if (!data.access_token) {
+      throw new Error('Daraja OAuth response missing_access_token')
+    }
+    const expiresInSeconds = Number.parseInt(data.expires_in ?? '3599', 10)
+    tokenCache.set(cacheKey, {
+      token: data.access_token,
+      expiresAt: Date.now() + expiresInSeconds * 1000,
+    })
+    return data.access_token
+  })()
+  tokenRefreshes.set(cacheKey, refresh)
+  try {
+    return await refresh
+  } finally {
+    tokenRefreshes.delete(cacheKey)
   }
-  const data = await response.json() as { access_token?: string; expires_in?: string }
-  if (!data.access_token) {
-    throw new Error('Daraja OAuth response missing access_token')
-  }
-  const expiresInSeconds = Number.parseInt(data.expires_in ?? '3599', 10)
-  tokenCache.set(cacheKey, {
-    token: data.access_token,
-    expiresAt: now + expiresInSeconds * 1000,
-  })
-  return data.access_token
 }
 
 export function normalizePhoneNumber(phone: string): string {
