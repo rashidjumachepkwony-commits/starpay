@@ -1,5 +1,11 @@
 const encoder = new TextEncoder()
 
+export type DarajaCredentials = {
+  consumer_key: string
+  consumer_secret: string
+  passkey: string
+}
+
 function bytesToBase64(bytes: Uint8Array) {
   let binary = ''
   for (const byte of bytes) binary += String.fromCharCode(byte)
@@ -19,7 +25,7 @@ function getEncryptionKey() {
   return rawKey
 }
 
-export async function encryptCredentials(credentials: Record<string, string>) {
+export async function encryptCredentials(credentials: DarajaCredentials) {
   const rawKey = getEncryptionKey()
   const key = await crypto.subtle.importKey('raw', rawKey, 'AES-GCM', false, ['encrypt'])
   const nonce = crypto.getRandomValues(new Uint8Array(12))
@@ -32,7 +38,7 @@ export async function encryptCredentials(credentials: Record<string, string>) {
   }
 }
 
-export async function decryptCredentials(ciphertextBase64: string, nonceBase64: string): Promise<Record<string, string>> {
+export async function decryptCredentials(ciphertextBase64: string, nonceBase64: string): Promise<DarajaCredentials> {
   const rawKey = getEncryptionKey()
   const key = await crypto.subtle.importKey('raw', rawKey, 'AES-GCM', false, ['decrypt'])
   const ciphertext = base64ToBytes(ciphertextBase64)
@@ -40,5 +46,15 @@ export async function decryptCredentials(ciphertextBase64: string, nonceBase64: 
   if (nonce.byteLength !== 12) throw new Error('Invalid nonce length')
   const plaintext = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: nonce }, key, ciphertext)
   const decoded = new TextDecoder().decode(plaintext)
-  return JSON.parse(decoded) as Record<string, string>
+  const credentials: unknown = JSON.parse(decoded)
+  if (
+    typeof credentials !== 'object' ||
+    credentials === null ||
+    typeof (credentials as Record<string, unknown>).consumer_key !== 'string' ||
+    typeof (credentials as Record<string, unknown>).consumer_secret !== 'string' ||
+    typeof (credentials as Record<string, unknown>).passkey !== 'string'
+  ) {
+    throw new Error('Stored Daraja credentials are incomplete')
+  }
+  return credentials as DarajaCredentials
 }

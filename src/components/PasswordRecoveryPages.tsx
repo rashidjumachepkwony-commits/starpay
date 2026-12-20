@@ -100,7 +100,7 @@ export function UpdatePasswordPage() {
     }
 
     setNotice('Password updated. Opening your StarPay dashboard...')
-    window.setTimeout(() => navigate('/dashboard', { replace: true }), 1200)
+    window.setTimeout(() => navigate('/request-payment', { replace: true }), 1200)
   }
 
   return (

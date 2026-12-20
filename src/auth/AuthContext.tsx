@@ -7,6 +7,7 @@ type AuthContextValue = {
   user: User | null
   role: 'SUPER_ADMIN' | 'MERCHANT_OWNER' | 'MERCHANT_EMPLOYEE' | null
   loading: boolean
+  roleLoading: boolean
 }
 
 const AuthContext = createContext<AuthContextValue>({
@@ -14,12 +15,14 @@ const AuthContext = createContext<AuthContextValue>({
   user: null,
   role: null,
   loading: true,
+  roleLoading: false,
 })
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null)
   const [loading, setLoading] = useState(true)
   const [role, setRole] = useState<AuthContextValue['role']>(null)
+  const [roleLoading, setRoleLoading] = useState(false)
 
   useEffect(() => {
     if (!isSupabaseConfigured || !supabase) {
@@ -45,9 +48,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const userId = session?.user.id
     if (!userId || !supabase) {
       setRole(null)
+      setRoleLoading(false)
       return
     }
 
+    setRoleLoading(true)
     supabase
       .from('profiles')
       .select('role')
@@ -55,6 +60,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .maybeSingle()
       .then(({ data, error }) => {
         if (!active) return
+        setRoleLoading(false)
         if (error) {
           console.error('Unable to load current account role', error)
           setRole(null)
@@ -77,7 +83,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [session?.user.id])
 
   return (
-    <AuthContext.Provider value={{ session, user: session?.user ?? null, role, loading }}>
+    <AuthContext.Provider value={{ session, user: session?.user ?? null, role, loading, roleLoading }}>
       {children}
     </AuthContext.Provider>
   )

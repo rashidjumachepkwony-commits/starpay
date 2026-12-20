@@ -17,6 +17,14 @@ describe('Kenyan phone validation and normalization', () => {
     expect(isValidKenyanPhone('712345678')).toBe(true)
   })
 
+  it('accepts Kenyan 01 prefix numbers in local and international formats', () => {
+    expect(isValidKenyanPhone('0112 345 678')).toBe(true)
+    expect(isValidKenyanPhone('0112345678')).toBe(true)
+    expect(isValidKenyanPhone('254112345678')).toBe(true)
+    expect(isValidKenyanPhone('+254112345678')).toBe(true)
+    expect(isValidKenyanPhone('112345678')).toBe(true)
+  })
+
   it('rejects invalid numbers', () => {
     expect(isValidKenyanPhone('')).toBe(false)
     expect(isValidKenyanPhone('1234')).toBe(false)

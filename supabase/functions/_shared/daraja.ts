@@ -1,6 +1,59 @@
 export const DARAJA_BASE_URL = Deno.env.get('DARAJA_BASE_URL') ?? 'https://sandbox.safaricom.co.ke'
 export const STK_PUSH_PASSKEY = Deno.env.get('DARAJA_LIPA_NA_MPESA_PASSKEY') ?? ''
 
+export type PaymentEnvironment = 'SANDBOX' | 'PRODUCTION'
+
+export function getDarajaBaseUrl(environment: PaymentEnvironment): string {
+  return environment === 'SANDBOX'
+    ? 'https://sandbox.safaricom.co.ke'
+    : 'https://api.safaricom.co.ke'
+}
+
+export function formatDarajaTimestamp(date = new Date()): string {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Africa/Nairobi',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(date)
+  const values = Object.fromEntries(parts.map(({ type, value }) => [type, value]))
+  return `${values.year}${values.month}${values.day}${values.hour}${values.minute}${values.second}`
+}
+
+export async function assertReachableCallbackUrl(callbackUrl: string): Promise<void> {
+  let url: URL
+  try {
+    url = new URL(callbackUrl)
+  } catch {
+    throw new Error('DARAJA_CALLBACK_URL must be an absolute HTTPS URL')
+  }
+  if (url.protocol !== 'https:' || !url.hostname) {
+    throw new Error('DARAJA_CALLBACK_URL must be an absolute HTTPS URL')
+  }
+
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), 5_000)
+  try {
+    const response = await fetch(url, {
+      method: 'HEAD',
+      redirect: 'manual',
+      signal: controller.signal,
+    })
+    if (!response.ok) {
+      throw new Error(`DARAJA_CALLBACK_URL health check failed: ${response.status}`)
+    }
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith('DARAJA_CALLBACK_URL')) throw error
+    throw new Error('DARAJA_CALLBACK_URL is unreachable')
+  } finally {
+    clearTimeout(timeout)
+  }
+}
+
 const tokenCache = new Map<string, { token: string; expiresAt: number }>()
 const TOKEN_EXPIRY_BUFFER_MS = 60_000
 
@@ -8,15 +61,16 @@ export function basicAuthHeader(consumerKey: string, consumerSecret: string) {
   return `Basic ${btoa(`${consumerKey}:${consumerSecret}`)}`
 }
 
-export async function getAccessToken(consumerKey: string, consumerSecret: string): Promise<string> {
-  const cacheKey = `${consumerKey}:${consumerSecret}`
+export async function getAccessToken(consumerKey: string, consumerSecret: string, baseUrl?: string): Promise<string> {
+  const url = baseUrl ?? DARAJA_BASE_URL
+  const cacheKey = `${url}:${consumerKey}:${consumerSecret}`
   const cached = tokenCache.get(cacheKey)
   const now = Date.now()
   if (cached && cached.expiresAt > now + TOKEN_EXPIRY_BUFFER_MS) {
     return cached.token
   }
 
-  const response = await fetch(`${DARAJA_BASE_URL}/oauth/v1/generate?grant_type=client_credentials`, {
+  const response = await fetch(`${url}/oauth/v1/generate?grant_type=client_credentials`, {
     method: 'GET',
     headers: { Authorization: basicAuthHeader(consumerKey, consumerSecret) },
   })
@@ -37,9 +91,9 @@ export async function getAccessToken(consumerKey: string, consumerSecret: string
 
 export function normalizePhoneNumber(phone: string): string {
   const digits = phone.replace(/[^0-9]/g, '')
-  if (/^254\d{9}$/.test(digits)) return digits
-  if (/^7\d{8}$/.test(digits)) return `254${digits}`
-  if (/^0?7\d{8}$/.test(digits)) return `254${digits.replace(/^0/, '')}`
+  if (/^254[17]\d{8}$/.test(digits)) return digits
+  if (/^[17]\d{8}$/.test(digits)) return `254${digits}`
+  if (/^0[17]\d{8}$/.test(digits)) return `254${digits.slice(1)}`
   throw new Error('Invalid phone number format')
 }
 
@@ -53,12 +107,13 @@ export function buildStkPushPayload(params: {
   accountReference: string
   description: string
   shortcode: string
+  partyB: string
   transactionType: string
   passkey: string
   callbackUrl: string
   timestamp: string
 }) {
-  const { amount, phone, accountReference, description, shortcode, transactionType, passkey, callbackUrl, timestamp } = params
+  const { amount, phone, accountReference, description, shortcode, partyB, transactionType, passkey, callbackUrl, timestamp } = params
   return {
     BusinessShortCode: shortcode,
     Password: darajaPassword(shortcode, passkey, timestamp),
@@ -66,7 +121,7 @@ export function buildStkPushPayload(params: {
     TransactionType: transactionType,
     Amount: Math.round(amount),
     PartyA: phone,
-    PartyB: shortcode,
+    PartyB: partyB,
     PhoneNumber: phone,
     CallBackURL: callbackUrl,
     AccountReference: accountReference,
@@ -74,9 +129,17 @@ export function buildStkPushPayload(params: {
   }
 }
 
+export function isAcceptedStkPushResponse(data: Record<string, unknown> | null): boolean {
+  return data !== null
+    && String(data.ResponseCode) === '0'
+    && typeof data.CheckoutRequestID === 'string'
+    && data.CheckoutRequestID.trim().length > 0
+}
+
 export async function initiateStkPush(params: {
   accessToken: string
   shortcode: string
+  partyB: string
   passkey: string
   amount: number
   phone: string
@@ -85,13 +148,15 @@ export async function initiateStkPush(params: {
   transactionType: string
   callbackUrl: string
   timestamp: string
+  baseUrl?: string
 }) {
-  const { accessToken, shortcode, passkey, amount, phone, accountReference, description, transactionType, callbackUrl, timestamp } = params
+  const { accessToken, shortcode, partyB, passkey, amount, phone, accountReference, description, transactionType, callbackUrl, timestamp, baseUrl } = params
+  const url = baseUrl ?? DARAJA_BASE_URL
   const payload = buildStkPushPayload({
-    amount, phone, accountReference, description, shortcode, transactionType, passkey, callbackUrl, timestamp,
+    amount, phone, accountReference, description, shortcode, partyB, transactionType, passkey, callbackUrl, timestamp,
   })
 
-  const response = await fetch(`${DARAJA_BASE_URL}/mpesa/stkpush/v1/processrequest`, {
+  const response = await fetch(`${url}/mpesa/stkpush/v1/processrequest`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${accessToken}`,
@@ -99,7 +164,6 @@ export async function initiateStkPush(params: {
     },
     body: JSON.stringify(payload),
   })
-
   const data = await response.json().catch(() => null) as Record<string, unknown> | null
   return { ok: response.ok, status: response.status, data }
 }
@@ -110,15 +174,17 @@ export async function queryStkStatus(params: {
   shortcode: string
   passkey: string
   timestamp: string
+  baseUrl?: string
 }) {
-  const { accessToken, checkoutRequestId, shortcode, passkey, timestamp } = params
+  const { accessToken, checkoutRequestId, shortcode, passkey, timestamp, baseUrl } = params
+  const url = baseUrl ?? DARAJA_BASE_URL
   const body = {
     BusinessShortCode: shortcode,
     Password: darajaPassword(shortcode, passkey, timestamp),
     Timestamp: timestamp,
     CheckoutRequestID: checkoutRequestId,
   }
-  const response = await fetch(`${DARAJA_BASE_URL}/mpesa/stkpushquery/v1/query`, {
+  const response = await fetch(`${url}/mpesa/stkpushquery/v1/query`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${accessToken}`,
@@ -140,6 +206,13 @@ export type DarajaCallbackResult = {
   mpesaReceiptNumber: string | null
   transactionDate: string | null
   success: boolean
+}
+
+export function getDarajaTransactionStatus(resultCode: string): 'SUCCESS' | 'FAILED' | 'CANCELLED' | 'TIMEOUT' {
+  if (resultCode === '0') return 'SUCCESS'
+  if (resultCode === '1032') return 'CANCELLED'
+  if (resultCode === '1037') return 'TIMEOUT'
+  return 'FAILED'
 }
 
 export function parseDarajaCallback(payload: Record<string, unknown>): DarajaCallbackResult {

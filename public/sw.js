@@ -1,4 +1,4 @@
-const CACHE_NAME = 'starpay-shell-v1'
+const CACHE_NAME = 'starpay-shell-v2'
 const SHELL = ['/']
 
 self.addEventListener('install', (event) => {
@@ -7,9 +7,12 @@ self.addEventListener('install', (event) => {
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key))),
-    ),
+    Promise.all([
+      self.clients.claim(),
+      caches.keys().then((keys) =>
+        Promise.all(keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key))),
+      ),
+    ]),
   )
 })
 

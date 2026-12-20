@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react'
-import { Check, ChevronLeft, ChevronRight } from 'lucide-react'
+import { Check, ChevronLeft, ChevronRight, Eye, EyeOff } from 'lucide-react'
 import { Link, useNavigate } from 'react-router-dom'
 import { isSupabaseConfigured, supabase } from '../lib/supabase'
 
@@ -38,8 +38,9 @@ const initialRegistration: Registration = {
 export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
   const [step, setStep] = useState(1)
   const [registration, setRegistration] = useState(initialRegistration)
-  const [email, setEmail] = useState('')
+  const [email, setEmail] = useState(() => window.localStorage.getItem('starpay.rememberedMerchantEmail') ?? '')
   const [password, setPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [submitting, setSubmitting] = useState(false)
@@ -59,6 +60,7 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
       setError(loginError.message)
       return
     }
+    window.localStorage.setItem('starpay.rememberedMerchantEmail', email)
     // Redirect SUPER_ADMIN directly to the admin area
     if (data.user) {
       const { data: profile } = await supabase
@@ -71,7 +73,7 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
         return
       }
     }
-    navigate('/dashboard')
+    navigate('/request-payment')
   }
 
   async function handleRegister(event: FormEvent) {
@@ -79,7 +81,10 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
     if (!supabase) return
     setSubmitting(true)
     setError('')
+    setNotice('')
 
+    // Pass full merchant details in metadata so the handle_new_user trigger
+    // creates the merchant even when email confirmation is required (no session).
     const { data, error: signUpError } = await supabase.auth.signUp({
       email: registration.email,
       password: registration.password,
@@ -87,22 +92,32 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
         data: {
           full_name: registration.ownerName,
           phone: registration.ownerPhone,
+          business_name: registration.businessName,
+          category: registration.category,
+          payment_type: registration.paymentType,
         },
       },
     })
+    setSubmitting(false)
     if (signUpError) {
-      setSubmitting(false)
+      const msg = signUpError.message.toLowerCase()
+      if (msg.includes('rate limit') || msg.includes('too many') || msg.includes('email rate limit')) {
+        setError('Email rate limit exceeded. Please wait an hour and try again. (Admin: configure custom SMTP in Supabase, or disable "Confirm email" under Authentication → Providers → Email.)')
+        return
+      }
       setError(signUpError.message)
       return
     }
 
+    // No session means email confirmation is required. The merchant was already
+    // auto-created by the handle_new_user trigger from the metadata above.
     if (!data.session) {
-      setSubmitting(false)
-      setNotice('Account created. Verify your email before signing in.')
+      setNotice('Account created. Check your email to confirm your address, then sign in.')
       return
     }
 
-    const { error: registrationError } = await supabase.rpc('register_merchant', {
+    // Session exists (email confirmation disabled): save full merchant details.
+    const { error: merchantError } = await supabase.rpc('register_merchant', {
       p_business_name: registration.businessName,
       p_category: registration.category,
       p_description: registration.description,
@@ -115,9 +130,8 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
       p_owner_phone: registration.ownerPhone,
       p_payment_type: registration.paymentType,
     })
-    setSubmitting(false)
-    if (registrationError) {
-      setError(registrationError.message)
+    if (merchantError) {
+      setError(merchantError.message)
       return
     }
 
@@ -129,7 +143,7 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
     if (regProfile?.role === 'SUPER_ADMIN') {
       navigate('/admin')
     } else {
-      navigate('/dashboard')
+      navigate('/request-payment')
     }
   }
 
@@ -137,23 +151,33 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
     return (
       <main className="grid min-h-[calc(100vh-72px)] place-items-center bg-[#f7faf8] px-5 py-10">
         <div className="w-full max-w-md rounded-3xl border border-[#e1eae4] bg-white p-7 shadow-[0_20px_60px_rgba(25,63,43,.08)] sm:p-9">
-          <h1 className="text-3xl font-extrabold text-[#10251a]">Welcome back</h1>
-          <p className="mt-2 text-sm leading-6 text-[#69786f]">Sign in to your StarPay merchant account.</p>
+          <div className="mb-7 flex items-center gap-3">
+            <span className="grid h-12 w-12 place-items-center rounded-2xl bg-[#008a45] text-white"><Check size={26} strokeWidth={3} /></span>
+            <span className="text-2xl font-extrabold text-[#202124]">STAR<span className="text-[#008a45]">Pay</span></span>
+          </div>
+          <h1 className="text-3xl font-extrabold text-[#202124]">Welcome to STARPay</h1>
+          <p className="mt-2 text-base leading-6 text-[#526158]">Sign in to request a payment.</p>
           <form className="mt-7 space-y-4" onSubmit={handleLogin}>
-            <label className="block text-sm font-bold text-[#35483c]">Email address
-              <input required value={email} onChange={(event) => setEmail(event.target.value)} className="mt-2 h-12 w-full rounded-xl border border-[#dce6df] px-4 outline-none focus:border-[#08783e]" type="email" autoComplete="email" />
+            <label className="block text-base font-bold text-[#202124]">Email address
+              <input required value={email} onChange={(event) => setEmail(event.target.value)} className="mt-2 h-14 w-full rounded-xl border border-[#cfdad3] px-4 text-lg outline-none focus:border-[#008a45] focus:ring-2 focus:ring-[#008a45]/20" type="email" autoComplete="email" />
             </label>
-            <label className="block text-sm font-bold text-[#35483c]">Password
-              <input required value={password} onChange={(event) => setPassword(event.target.value)} className="mt-2 h-12 w-full rounded-xl border border-[#dce6df] px-4 outline-none focus:border-[#08783e]" type="password" autoComplete="current-password" />
+            <label className="block text-base font-bold text-[#202124]">Password
+              <span className="relative mt-2 block">
+                <input required value={password} onChange={(event) => setPassword(event.target.value)} className="h-14 w-full rounded-xl border border-[#cfdad3] px-4 pr-14 text-lg outline-none focus:border-[#008a45] focus:ring-2 focus:ring-[#008a45]/20" type={showPassword ? 'text' : 'password'} autoComplete="current-password" />
+                <button type="button" onClick={() => setShowPassword((shown) => !shown)} className="absolute inset-y-0 right-0 grid w-14 place-items-center text-[#526158]" aria-label={showPassword ? 'Hide password' : 'Show password'}>
+                  {showPassword ? <EyeOff size={20} /> : <Eye size={20} />}
+                </button>
+              </span>
             </label>
+            <p className="text-sm text-[#526158]">Keep me signed in on this device. STARPay stores the login session securely and only remembers your email.</p>
             {error && <p className="rounded-xl bg-red-50 p-3 text-sm text-red-700">{error}</p>}
-            <button disabled={submitting || !isSupabaseConfigured} className="h-12 w-full rounded-xl bg-[#08783e] text-sm font-bold text-white disabled:cursor-not-allowed disabled:opacity-50">
-              {submitting ? 'Signing in...' : 'Sign in'}
+            <button disabled={submitting || !isSupabaseConfigured} className="h-14 w-full rounded-xl bg-[#008a45] text-lg font-extrabold text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#006b36] disabled:cursor-not-allowed disabled:opacity-50">
+              {submitting ? 'Signing in…' : 'LOGIN'}
             </button>
           </form>
           {!isSupabaseConfigured && <p className="mt-4 rounded-xl border border-[#f2d9a5] bg-[#fff9e8] p-3 text-xs leading-5 text-[#7a6024]">Supabase credentials are not configured.</p>}
-          <p className="mt-4 text-center text-sm"><Link to="/forgot-password" className="font-bold text-[#08783e]">Forgot your password?</Link></p>
-          <p className="mt-5 text-center text-sm text-[#69786f]">New to StarPay? <Link to="/register" className="font-bold text-[#08783e]">Register your shop</Link></p>
+          <p className="mt-4 text-center text-base"><Link to="/forgot-password" className="font-bold text-[#006b36]">Forgot your password?</Link></p>
+          <p className="mt-5 text-center text-base text-[#526158]">New to StarPay? <Link to="/register" className="font-bold text-[#006b36]">Register your shop</Link></p>
         </div>
       </main>
     )

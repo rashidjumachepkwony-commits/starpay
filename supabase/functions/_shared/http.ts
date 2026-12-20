@@ -1,4 +1,8 @@
-const allowedOrigin = 'https://starpay.startechafrica.co.ke'
+const allowedOrigins = new Set([
+  'https://starpay.startechafrica.co.ke',
+  'https://starpay-dd2.pages.dev',
+  'https://master.starpay-dd2.pages.dev',
+])
 
 export function corsHeaders(request: Request) {
   const headers = new Headers({
@@ -7,14 +11,16 @@ export function corsHeaders(request: Request) {
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
   })
-  if (request.headers.get('Origin') === allowedOrigin) {
-    headers.set('Access-Control-Allow-Origin', allowedOrigin)
+  const origin = request.headers.get('Origin')
+  if (origin && allowedOrigins.has(origin)) {
+    headers.set('Access-Control-Allow-Origin', origin)
   }
   return headers
 }
 
-export function jsonResponse(request: Request, body: unknown, status = 200) {
+export function jsonResponse(request: Request, body: unknown, status = 200, extraHeaders?: HeadersInit) {
   const headers = corsHeaders(request)
+  new Headers(extraHeaders).forEach((value, key) => headers.set(key, value))
   headers.set('Cache-Control', 'no-store')
   headers.set('Content-Type', 'application/json; charset=utf-8')
   return new Response(JSON.stringify(body), { status, headers })

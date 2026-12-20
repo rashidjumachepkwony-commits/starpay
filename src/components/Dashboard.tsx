@@ -17,6 +17,7 @@ type PaymentAccount = {
   environment: 'SANDBOX' | 'PRODUCTION'
   verification_status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'DISABLED'
   business_shortcode: string
+  party_b_shortcode: string
   account_type: 'BUY_GOODS' | 'PAYBILL'
 }
 
@@ -51,7 +52,7 @@ export function Dashboard() {
       if (merchantData) {
         const { data: accountData } = await client
           .from('merchant_payment_accounts')
-          .select('id,environment,verification_status,business_shortcode,account_type')
+          .select('id,environment,verification_status,business_shortcode,party_b_shortcode,account_type')
           .eq('merchant_id', merchantData.id)
           .eq('verification_status', 'APPROVED')
           .limit(1)
@@ -64,15 +65,15 @@ export function Dashboard() {
         const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1)
 
         const queries = [
-          client.from('transactions').select('count,amount', { count: 'exact' })
+          client.from('transactions').select('id', { count: 'exact' })
             .eq('merchant_id', merchantData.id)
             .eq('status', 'SUCCESS')
             .gte('created_at', startOfDay.toISOString()),
-          client.from('transactions').select('count,amount', { count: 'exact' })
+          client.from('transactions').select('id', { count: 'exact' })
             .eq('merchant_id', merchantData.id)
             .eq('status', 'SUCCESS')
             .gte('created_at', startOfWeek.toISOString()),
-          client.from('transactions').select('count,amount', { count: 'exact' })
+          client.from('transactions').select('id', { count: 'exact' })
             .eq('merchant_id', merchantData.id)
             .eq('status', 'SUCCESS')
             .gte('created_at', startOfMonth.toISOString()),
@@ -138,7 +139,9 @@ export function Dashboard() {
                 <p className="mt-5 text-xs font-bold uppercase tracking-wider text-[#7b887f]">Payment access</p>
                 <p className={`mt-2 text-lg font-extrabold ${paymentAccount?.verification_status === 'APPROVED' ? 'text-[#08783e]' : 'text-[#b27a19]'}`}>
                   {paymentAccount
-                    ? `${paymentAccount.account_type === 'BUY_GOODS' ? 'Buy Goods Till' : 'PayBill'} · ${paymentAccount.business_shortcode} (${paymentAccount.verification_status})`
+                    ? `${paymentAccount.account_type === 'BUY_GOODS'
+                      ? `Store ${paymentAccount.business_shortcode} · Till ${paymentAccount.party_b_shortcode}`
+                      : `PayBill ${paymentAccount.business_shortcode}`} (${paymentAccount.verification_status})`
                     : 'NOT CONFIGURED'}
                 </p>
               </article>

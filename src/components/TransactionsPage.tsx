@@ -11,9 +11,12 @@ type TransactionRow = {
   amount: string
   description: string | null
   account_reference: string | null
+  payment_type: string | null
+  business_shortcode: string | null
   status: 'INITIATED' | 'PENDING' | 'SUCCESS' | 'FAILED' | 'CANCELLED' | 'TIMEOUT' | 'REVERSED'
   created_at: string
   processed_at: string | null
+  metadata: unknown
 }
 
 type TransactionFilter = 'ALL' | 'PENDING' | 'SUCCESS' | 'FAILED' | 'OTHER'
@@ -23,6 +26,12 @@ const PAGE_SIZE = 10
 function csvEscape(value: string): string {
   const safe = value.replace(/"/g, '""')
   return /[,"\n]/.test(safe) ? `"${safe}"` : safe
+}
+
+function getReceiptNumber(metadata: unknown): string {
+  if (typeof metadata !== 'object' || metadata === null || Array.isArray(metadata)) return '—'
+  const receipt = (metadata as Record<string, unknown>).mpesa_receipt_number
+  return typeof receipt === 'string' && receipt ? receipt : '—'
 }
 
 export function TransactionsPage() {
@@ -50,7 +59,7 @@ export function TransactionsPage() {
 
       let query = supabase
         .from('transactions')
-        .select('id,merchant_id,customer_phone,amount,description,account_reference,status,created_at,processed_at')
+        .select('id,merchant_id,customer_phone,amount,description,account_reference,payment_type,business_shortcode,status,created_at,processed_at,metadata')
         .order('created_at', { ascending: false })
 
       if (filter === 'PENDING') query = query.eq('status', 'PENDING').or('status.eq.INITIATED')
@@ -93,12 +102,14 @@ export function TransactionsPage() {
   const pageRows = filtered.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE)
 
   function exportCsv() {
-    const header = ['ID', 'Date (EAT)', 'Phone', 'Amount (KES)', 'Description', 'Reference', 'Status']
+    const header = ['ID', 'Date (EAT)', 'Phone', 'Amount (KES)', 'Payment method', 'Business shortcode', 'Description', 'Reference', 'Status']
     const rows = filtered.map((tx) => [
       tx.id,
       formatDateTime(tx.created_at),
       tx.customer_phone,
       tx.amount,
+      tx.payment_type ?? '',
+      tx.business_shortcode ?? '',
       tx.description ?? '',
       tx.account_reference ?? '',
       tx.status,
@@ -182,13 +193,16 @@ export function TransactionsPage() {
           <p className="mt-6 rounded-xl bg-red-50 p-4 text-sm text-red-700">{error}</p>
         ) : (
           <>
-            <section className="mt-6 overflow-hidden rounded-2xl border border-[#e1eae4] bg-white">
-              <table className="w-full text-left text-sm">
+            <section className="mt-6 overflow-x-auto rounded-2xl border border-[#e1eae4] bg-white">
+              <table className="w-full min-w-[760px] text-left text-sm">
                 <thead className="bg-[#f4f8f5] text-xs uppercase tracking-wider text-[#7b887f]">
                   <tr>
                     <th className="px-4 py-3">Date</th>
                     <th className="px-4 py-3">Phone</th>
                     <th className="px-4 py-3">Amount</th>
+                    <th className="px-4 py-3">Payment method</th>
+                    <th className="px-4 py-3">Business shortcode</th>
+                    <th className="px-4 py-3">M-PESA receipt</th>
                     <th className="px-4 py-3">Description</th>
                     <th className="px-4 py-3">Status</th>
                     <th className="px-4 py-3"></th>
@@ -196,12 +210,15 @@ export function TransactionsPage() {
                 </thead>
                 <tbody>
                   {pageRows.length === 0 ? (
-                    <tr><td colSpan={6} className="px-4 py-10 text-center text-[#7b887f]">No transactions match your filters.</td></tr>
+                    <tr><td colSpan={9} className="px-4 py-10 text-center text-[#7b887f]">No transactions match your filters.</td></tr>
                   ) : pageRows.map((tx) => (
                     <tr key={tx.id} className="border-t border-[#eef2ef]">
                       <td className="px-4 py-3 text-[#35483c]">{formatDateTime(tx.created_at)}</td>
                       <td className="px-4 py-3 text-[#35483c]">{tx.customer_phone}</td>
                       <td className="px-4 py-3 font-bold text-[#10251a]">{formatKes(Number(tx.amount))}</td>
+                      <td className="px-4 py-3 text-[#35483c]">{tx.payment_type?.replaceAll('_', ' ') ?? '—'}</td>
+                      <td className="px-4 py-3 text-[#35483c]">{tx.business_shortcode ?? '—'}</td>
+                      <td className="px-4 py-3 text-[#35483c]">{getReceiptNumber(tx.metadata)}</td>
                       <td className="px-4 py-3 text-[#35483c]">{tx.description ?? '—'}</td>
                       <td className="px-4 py-3"><span className={`rounded-full px-2.5 py-1 text-xs font-bold ${statusBadgeClass(tx.status)}`}>{statusLabel(tx.status)}</span></td>
                       <td className="px-4 py-3 text-right"><button onClick={() => setSelectedTx(tx)} className="text-sm font-bold text-[#08783e]">Details</button></td>
@@ -233,6 +250,9 @@ export function TransactionsPage() {
               <div className="flex justify-between"><dt className="text-[#7b887f]">Status</dt><dd><span className={`rounded-full px-2.5 py-1 text-xs font-bold ${statusBadgeClass(selectedTx.status)}`}>{statusLabel(selectedTx.status)}</span></dd></div>
               <div className="flex justify-between"><dt className="text-[#7b887f]">Amount</dt><dd className="font-bold">{formatKes(Number(selectedTx.amount))}</dd></div>
               <div className="flex justify-between"><dt className="text-[#7b887f]">Phone</dt><dd>{selectedTx.customer_phone}</dd></div>
+              <div className="flex justify-between"><dt className="text-[#7b887f]">Payment method</dt><dd>{selectedTx.payment_type?.replaceAll('_', ' ') ?? '—'}</dd></div>
+              <div className="flex justify-between"><dt className="text-[#7b887f]">Business shortcode</dt><dd>{selectedTx.business_shortcode ?? '—'}</dd></div>
+              <div className="flex justify-between"><dt className="text-[#7b887f]">M-PESA receipt</dt><dd>{getReceiptNumber(selectedTx.metadata)}</dd></div>
               <div className="flex justify-between"><dt className="text-[#7b887f]">Reference</dt><dd>{selectedTx.account_reference ?? '—'}</dd></div>
               <div className="flex justify-between"><dt className="text-[#7b887f]">Description</dt><dd>{selectedTx.description ?? '—'}</dd></div>
               <div className="flex justify-between"><dt className="text-[#7b887f]">Created</dt><dd>{formatDateTime(selectedTx.created_at)}</dd></div>

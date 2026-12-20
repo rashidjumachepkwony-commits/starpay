@@ -1,8 +1,8 @@
-import { useEffect, useState, type FormEvent } from 'react'
-import { ArrowLeft, Send, ShieldCheck } from 'lucide-react'
-import { Link } from 'react-router-dom'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { CheckCircle2, CircleAlert, LoaderCircle, Phone, Send } from 'lucide-react'
+import { useAuth } from '../auth/AuthContext'
+import { formatDateTime, isValidKenyanPhone, normalizePhoneInput, type TransactionStatus } from '../lib/format'
 import { supabase } from '../lib/supabase'
-import { isValidKenyanPhone, normalizePhoneInput } from '../lib/format'
 
 type Merchant = {
   id: string
@@ -12,152 +12,528 @@ type Merchant = {
 
 type PaymentAccount = {
   id: string
+  method_code: 'BUY_GOODS' | 'PAYBILL_FIXED' | 'PAYBILL_CUSTOMER' | 'PAYBILL_NONE'
+  business_shortcode: string
+  party_b_shortcode: string
+  account_reference_mode: 'NONE' | 'FIXED' | 'CUSTOMER_INPUT'
+  account_reference: string | null
+  is_legacy_default: boolean
   environment: 'SANDBOX' | 'PRODUCTION'
   verification_status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'DISABLED'
+  credentials_configured: boolean
+  is_active: boolean
+}
+
+type ActivePayment = {
+  id: string
+  phone: string
+  amount: number
+  status: TransactionStatus
+  receipt: string | null
+  transactionDate: string | null
+  resultDescription: string | null
+}
+
+type TransactionSnapshot = {
+  id: string
+  status: TransactionStatus
+  metadata: unknown
+  processed_at: string | null
 }
 
 function newIdempotencyKey(): string {
   const bytes = new Uint8Array(16)
   crypto.getRandomValues(bytes)
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
+function isTransactionStatus(value: unknown): value is TransactionStatus {
+  return ['INITIATED', 'PENDING', 'SUCCESS', 'FAILED', 'CANCELLED', 'TIMEOUT', 'REVERSED'].includes(String(value))
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  if (typeof value === 'string') {
+    try {
+      const parsed: unknown = JSON.parse(value)
+      if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>
+      }
+    } catch {
+      return {}
+    }
+  }
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {}
+}
+
+function readPaymentSnapshot(snapshot: TransactionSnapshot, phone: string, amount: number): ActivePayment {
+  const metadata = asRecord(snapshot.metadata)
+  return {
+    id: snapshot.id,
+    phone,
+    amount,
+    status: snapshot.status,
+    receipt: typeof metadata.mpesa_receipt_number === 'string' ? metadata.mpesa_receipt_number : null,
+    transactionDate: typeof metadata.mpesa_transaction_date === 'string' ? metadata.mpesa_transaction_date : snapshot.processed_at,
+    resultDescription: typeof metadata.provider_result_description === 'string' ? metadata.provider_result_description : null,
+  }
+}
+
+function formatDarajaTransactionDate(value: string | null): string {
+  if (!value) return '—'
+  const match = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})$/.exec(value)
+  if (!match) return formatDateTime(value)
+  const [, year, month, day, hour, minute, second] = match
+  return formatDateTime(`${year}-${month}-${day}T${hour}:${minute}:${second}+03:00`)
 }
 
 export function RequestPayment() {
+  const { user } = useAuth()
   const [merchant, setMerchant] = useState<Merchant | null>(null)
-  const [account, setAccount] = useState<PaymentAccount | null>(null)
+  const [accounts, setAccounts] = useState<PaymentAccount[]>([])
+  const [selectedAccountId, setSelectedAccountId] = useState('')
   const [phone, setPhone] = useState('')
   const [amount, setAmount] = useState('')
-  const [description, setDescription] = useState('')
-  const [reference, setReference] = useState('')
-  const [confirming, setConfirming] = useState(false)
+  const [customerAccountReference, setCustomerAccountReference] = useState('')
+  const [loading, setLoading] = useState(true)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
-  const [loading, setLoading] = useState(true)
+  const [activePayment, setActivePayment] = useState<ActivePayment | null>(null)
+  const [pollPaused, setPollPaused] = useState(false)
+  const [statusCheckKey, setStatusCheckKey] = useState(0)
   const [idempotencyKey, setIdempotencyKey] = useState(() => newIdempotencyKey())
+  const inFlight = useRef(false)
 
   useEffect(() => {
     let active = true
     async function load() {
-      if (!supabase) { setError('Supabase is not configured.'); setLoading(false); return }
-      const { data: m, error: me } = await supabase.from('merchants').select('id,business_name,approval_status').limit(1).single()
+      if (!supabase) {
+        setError('Payment service is not configured.')
+        setLoading(false)
+        return
+      }
+      if (!user) {
+        setError('Please sign in to request a payment.')
+        setLoading(false)
+        return
+      }
+
+      const { data: merchantData, error: merchantError } = await supabase
+        .from('merchants')
+        .select('id,business_name,approval_status')
+        .limit(1)
+        .single()
       if (!active) return
-      if (me) { setError(me.message); setLoading(false); return }
-      setMerchant(m as Merchant)
-      const { data: a } = await supabase.from('merchant_payment_accounts').select('id,environment,verification_status').eq('merchant_id', (m as Merchant).id).eq('verification_status', 'APPROVED').limit(1).maybeSingle()
+      if (merchantError) {
+        console.error('Unable to load payment merchant', merchantError)
+        setError('Could not load your business account.')
+        setLoading(false)
+        return
+      }
+
+      const { data: accountData, error: accountError } = await supabase
+        .from('merchant_payment_accounts')
+        .select('id,method_code,business_shortcode,party_b_shortcode,account_reference_mode,account_reference,is_legacy_default,environment,verification_status,credentials_configured,is_active')
+        .eq('merchant_id', merchantData.id)
+        .eq('verification_status', 'APPROVED')
+        .eq('credentials_configured', true)
+        .eq('is_active', true)
+        .order('environment')
       if (!active) return
-      setAccount((a as PaymentAccount) ?? null)
+      if (accountError) {
+        console.error('Unable to load approved payment accounts', accountError)
+        setError('Could not load your approved payment setup.')
+      } else {
+        setMerchant(merchantData as Merchant)
+        const availableAccounts = (accountData as PaymentAccount[]) ?? []
+        setAccounts(availableAccounts)
+        const defaultAccount = availableAccounts.find((item) => item.environment === 'PRODUCTION')
+          ?? availableAccounts.find((item) => item.environment === 'SANDBOX')
+        setSelectedAccountId(defaultAccount?.id ?? '')
+      }
       setLoading(false)
     }
     void load()
     return () => { active = false }
-  }, [])
+  }, [user])
+
+  const account = accounts.find((item) => item.id === selectedAccountId)
+  const canRequest = merchant?.approval_status === 'APPROVED' && Boolean(account)
+
+  useEffect(() => {
+    const payment = activePayment
+    if (!payment || !['INITIATED', 'PENDING'].includes(payment.status)) return
+    const paymentId = payment.id
+    const paymentPhone = payment.phone
+    const paymentAmount = payment.amount
+    if (pollPaused) return
+    let active = true
+    let attempts = 0
+
+    async function refreshStatus() {
+      if (!supabase || !active) return
+      const { data, error: refreshError } = await supabase
+        .from('transactions')
+        .select('id,status,metadata,processed_at')
+        .eq('id', paymentId)
+        .maybeSingle()
+      if (!active) return
+      if (refreshError) {
+        console.error('Unable to refresh payment status', refreshError)
+        setError('Could not refresh payment status. You can check again from this screen.')
+        return
+      }
+      if (data && isTransactionStatus(data.status)) {
+        const nextPayment = readPaymentSnapshot(data as TransactionSnapshot, paymentPhone, paymentAmount)
+        setActivePayment((current) => {
+          if (
+            !current
+            || current.id !== nextPayment.id
+            || current.status !== nextPayment.status
+            || current.receipt !== nextPayment.receipt
+            || current.transactionDate !== nextPayment.transactionDate
+            || current.resultDescription !== nextPayment.resultDescription
+          ) return nextPayment
+          return current
+        })
+      }
+    }
+
+    void refreshStatus()
+    const interval = window.setInterval(() => {
+      attempts += 1
+      if (attempts >= 40) {
+        window.clearInterval(interval)
+        setPollPaused(true)
+        return
+      }
+      void refreshStatus()
+    }, 2000)
+    return () => {
+      active = false
+      window.clearInterval(interval)
+    }
+  }, [activePayment, pollPaused, statusCheckKey])
 
   function validate(): string | null {
-    if (!isValidKenyanPhone(phone)) return 'Enter a valid Kenyan phone number (e.g. 0712 345 678).'
+    if (!user) return 'Please sign in again before sending a payment request.'
+    if (!account) return 'An approved payment account is not available.'
+    if (!isValidKenyanPhone(phone)) return 'Enter a valid Kenyan mobile number, such as 0712 345 678 or 0112 345 678.'
     const value = Number(amount)
-    if (!Number.isFinite(value) || value <= 0) return 'Enter a valid amount greater than 0.'
+    if (!Number.isSafeInteger(value) || value <= 0) return 'Enter a whole amount greater than KES 0.'
     if (value > 1_000_000) return 'Amount cannot exceed KES 1,000,000.'
-    if (!description.trim()) return 'A description is required.'
-    if (!reference.trim()) return 'An account reference is required.'
+    if (account.account_reference_mode === 'CUSTOMER_INPUT' && !/^[A-Za-z0-9]{1,12}$/.test(customerAccountReference)) {
+      return 'Enter a customer account reference of 1 to 12 letters or numbers.'
+    }
     return null
   }
 
-  function handleReview(event: FormEvent) {
+  async function sendRequest(event: FormEvent) {
     event.preventDefault()
-    setError('')
-    setNotice('')
+    if (inFlight.current) return
     const problem = validate()
-    if (problem) { setError(problem); return }
-    setConfirming(true)
-  }
+    if (problem) {
+      setError(problem)
+      return
+    }
+    if (!supabase || !merchant || !account) return
 
-  async function sendRequest() {
-    if (!supabase || !merchant) return
+    inFlight.current = true
     setSubmitting(true)
     setError('')
-    setNotice('')
-    const { error: sendError } = await supabase.functions.invoke('initiate-stk-push', {
+    const requestedPhone = normalizePhoneInput(phone)
+    const requestedAmount = Number(amount)
+    const { data, error: sendError } = await supabase.functions.invoke('initiate-stk-push', {
       body: {
         merchant_id: merchant.id,
-        customer_phone: normalizePhoneInput(phone),
-        amount: Number(amount),
-        description: description.trim(),
-        account_reference: reference.trim(),
+        customer_phone: requestedPhone,
+        amount: requestedAmount,
+        description: 'Payment',
+        ...(account.account_reference_mode === 'CUSTOMER_INPUT'
+          ? { account_reference: customerAccountReference }
+          : account.is_legacy_default
+            ? { account_reference: merchant.id }
+            : {}),
+        payment_account_id: account.id,
+        environment: account.environment,
         idempotency_key: idempotencyKey,
       },
     })
+    inFlight.current = false
     setSubmitting(false)
-    if (sendError) { setError(sendError.message); setConfirming(false); return }
-    setNotice('STK Push request sent. The customer must enter their M-Pesa PIN on their own device. Status updates will appear in your dashboard once Safaricom confirms the result.')
-    setConfirming(false)
-    setPhone(''); setAmount(''); setDescription(''); setReference('')
+
+    if (sendError) {
+      let detail = sendError.message
+      const context = (sendError as unknown as { context?: Response }).context
+      if (context && typeof context.json === 'function') {
+        try {
+          const body = await context.json()
+          if (body?.error) detail = body.error
+          if (body?.code === 'DARAJA_REJECTED' || body?.code === 'PREVIOUS_REQUEST_FAILED') {
+            setIdempotencyKey(newIdempotencyKey())
+          }
+        } catch {
+          // Keep the original Edge Function error.
+        }
+      }
+      setError(detail)
+      return
+    }
+
+    const transaction = data?.transaction
+    if (!transaction || typeof transaction.id !== 'string' || typeof data?.provider_request_id !== 'string') {
+      setError('Safaricom did not return a confirmed checkout reference. Check transaction history before retrying.')
+      return
+    }
+
+    setActivePayment({
+      id: transaction.id,
+      phone: requestedPhone,
+      amount: requestedAmount,
+      status: 'PENDING',
+      receipt: null,
+      transactionDate: null,
+      resultDescription: null,
+    })
+    setPollPaused(false)
+    setPhone('')
+    setAmount('')
+    setCustomerAccountReference('')
     setIdempotencyKey(newIdempotencyKey())
   }
 
-  const canRequest = merchant?.approval_status === 'APPROVED' && account?.verification_status === 'APPROVED'
+  function startNewPayment() {
+    setActivePayment(null)
+    setError('')
+    setPollPaused(false)
+    setPhone('')
+    setAmount('')
+    setCustomerAccountReference('')
+    setIdempotencyKey(newIdempotencyKey())
+  }
+
+  function retryPayment() {
+    if (!activePayment) return
+    setPhone(activePayment.phone)
+    setAmount(String(activePayment.amount))
+    setActivePayment(null)
+    setError('')
+    setPollPaused(false)
+    setIdempotencyKey(newIdempotencyKey())
+  }
+
+  async function checkStatusNow() {
+    setError('')
+    setPollPaused(false)
+    setStatusCheckKey((key) => key + 1)
+  }
+
+  const pending = activePayment && ['INITIATED', 'PENDING'].includes(activePayment.status)
+  const failed = activePayment && ['FAILED', 'REVERSED'].includes(activePayment.status)
+  const cancelled = activePayment?.status === 'CANCELLED'
+  const timedOut = activePayment?.status === 'TIMEOUT'
+  const success = activePayment?.status === 'SUCCESS'
 
   return (
-    <main className="min-h-[calc(100vh-72px)] bg-[#f7faf8] px-5 py-8 lg:px-8">
-      <div className="mx-auto max-w-2xl">
-        <Link to="/dashboard" className="inline-flex items-center gap-2 text-sm font-bold text-[#08783e]">
-          <ArrowLeft size={16} /> Back to dashboard
-        </Link>
-        <div className="mt-5">
-          <p className="text-sm font-bold text-[#08783e]">Request payment</p>
-          <h1 className="mt-1 text-3xl font-extrabold text-[#10251a]">Send an M-Pesa STK Push</h1>
-          <p className="mt-2 text-sm leading-6 text-[#69786f]">
-            {merchant ? merchant.business_name : 'Request a payment from your customer.'}
-          </p>
-        </div>
-
-        {loading ? (
-          <div className="mt-7 h-72 animate-pulse rounded-2xl bg-[#edf2ef]" />
-        ) : !canRequest ? (
-          <div className="mt-7 rounded-2xl border border-[#f2d9a5] bg-[#fff9e8] p-6 text-sm leading-6 text-[#715620]">
-            <p className="font-bold">Payment requests are not available yet.</p>
-            <p className="mt-2">Your business must be approved and your M-Pesa payment configuration must be separately approved by an administrator before you can request live payments.</p>
-          </div>
-        ) : confirming ? (
-          <section className="mt-7 rounded-2xl border border-[#dce9e0] bg-white p-6">
-            <div className="flex items-center gap-2 text-[#08783e]"><ShieldCheck size={20} /><h2 className="font-extrabold text-[#10251a]">Confirm payment request</h2></div>
-            <dl className="mt-4 space-y-2 text-sm">
-              <div className="flex justify-between"><dt className="text-[#7b887f]">Customer phone</dt><dd className="font-bold">{phone}</dd></div>
-              <div className="flex justify-between"><dt className="text-[#7b887f]">Amount</dt><dd className="font-bold">KES {Number(amount).toLocaleString()}</dd></div>
-              <div className="flex justify-between"><dt className="text-[#7b887f]">Description</dt><dd>{description}</dd></div>
-              <div className="flex justify-between"><dt className="text-[#7b887f]">Account reference</dt><dd>{reference}</dd></div>
-            </dl>
-            <p className="mt-4 rounded-xl bg-[#f4f8f5] p-3 text-xs leading-5 text-[#526158]">The customer will receive an M-Pesa prompt on their phone and must enter their PIN themselves. StarPay never sees or stores the M-Pesa PIN.</p>
-            {error && <p className="mt-3 rounded-xl bg-red-50 p-3 text-sm text-red-700">{error}</p>}
-            <div className="mt-5 flex gap-2">
-              <button disabled={submitting} onClick={() => setConfirming(false)} className="h-11 flex-1 rounded-xl border border-[#dce6df] text-sm font-bold">Go back</button>
-              <button disabled={submitting} onClick={sendRequest} className="h-11 flex-1 rounded-xl bg-[#08783e] text-sm font-bold text-white disabled:opacity-50">{submitting ? 'Sending...' : 'Send request'}</button>
-            </div>
-          </section>
-        ) : (
-          <section className="mt-7 rounded-2xl border border-[#dce9e0] bg-white p-6">
-            <form className="space-y-5" onSubmit={handleReview}>
-              <label className="block text-sm font-bold text-[#35483c]">Customer phone number
-                <input required inputMode="tel" value={phone} onChange={(e) => setPhone(e.target.value)} className="mt-2 h-12 w-full rounded-xl border border-[#dce6df] px-4 outline-none focus:border-[#08783e]" placeholder="0712 345 678" />
-              </label>
-              <label className="block text-sm font-bold text-[#35483c]">Amount (KES)
-                <input required type="number" min="1" max="1000000" step="1" value={amount} onChange={(e) => setAmount(e.target.value)} className="mt-2 h-12 w-full rounded-xl border border-[#dce6df] px-4 outline-none focus:border-[#08783e]" placeholder="0" />
-              </label>
-              <label className="block text-sm font-bold text-[#35483c]">Description
-                <input required maxLength={100} value={description} onChange={(e) => setDescription(e.target.value)} className="mt-2 h-12 w-full rounded-xl border border-[#dce6df] px-4 outline-none focus:border-[#08783e]" placeholder="e.g. Order #1234" />
-              </label>
-              <label className="block text-sm font-bold text-[#35483c]">Account reference
-                <input required maxLength={50} value={reference} onChange={(e) => setReference(e.target.value)} className="mt-2 h-12 w-full rounded-xl border border-[#dce6df] px-4 outline-none focus:border-[#08783e]" placeholder="e.g. INV-2026-001" />
-              </label>
-              {error && <p className="rounded-xl bg-red-50 p-3 text-sm text-red-700">{error}</p>}
-              {notice && <p className="rounded-xl bg-[#edf7f1] p-3 text-sm text-[#08783e]">{notice}</p>}
-              <button type="submit" className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#08783e] text-sm font-bold text-white">
-                <Send size={16} /> Review request
-              </button>
-            </form>
-          </section>
-        )}
+    <section className="mx-auto max-w-3xl">
+      <div className="mb-6">
+        <p className="text-sm font-extrabold uppercase tracking-[0.14em] text-[#008a45]">{merchant?.business_name ?? 'Merchant payment'}</p>
+        <h1 className="mt-1 text-3xl font-extrabold text-[#202124] sm:text-4xl">Request payment</h1>
       </div>
-    </main>
+
+      {loading ? (
+        <div className="grid min-h-64 place-items-center rounded-3xl border border-[#e1eae4] bg-white">
+          <LoaderCircle className="animate-spin text-[#008a45]" size={36} aria-label="Loading payment setup" />
+        </div>
+      ) : activePayment ? (
+        <section aria-live="polite" className="rounded-3xl border border-[#e1eae4] bg-white p-6 shadow-sm sm:p-8">
+          {pending && (
+            <>
+              <div className="flex items-center gap-3 text-[#006b36]">
+                <LoaderCircle className="animate-spin" size={30} />
+                <h2 className="text-2xl font-extrabold">Waiting for customer confirmation…</h2>
+              </div>
+              <p className="mt-5 text-lg leading-7 text-[#35483c]">Payment request sent. Ask the customer to check their phone.</p>
+              <p className="mt-4 text-base text-[#526158]">{activePayment.phone} · KES {activePayment.amount.toLocaleString()}</p>
+              {pollPaused && (
+                <p className="mt-4 rounded-xl bg-[#fff9e8] p-4 text-base leading-6 text-[#715620]">
+                  Payment confirmation is taking longer than expected. Check transaction status before trying again.
+                </p>
+              )}
+              {error && <p role="alert" className="mt-4 rounded-xl bg-red-50 p-4 text-base text-red-700">{error}</p>}
+              <button type="button" onClick={() => void checkStatusNow()} className="mt-6 min-h-12 w-full rounded-xl border-2 border-[#008a45] text-base font-bold text-[#006b36]">
+                Check payment status
+              </button>
+            </>
+          )}
+          {success && (
+            <>
+              <div className="flex items-center gap-3 text-[#168a45]">
+                <CheckCircle2 size={34} />
+                <h2 className="text-2xl font-extrabold">PAYMENT RECEIVED SUCCESSFULLY</h2>
+              </div>
+              <dl className="mt-6 space-y-3 text-lg">
+                <div className="flex justify-between gap-4"><dt className="text-[#526158]">Amount received</dt><dd className="font-extrabold">KES {activePayment.amount.toLocaleString()}</dd></div>
+                <div className="flex justify-between gap-4"><dt className="text-[#526158]">Customer phone</dt><dd className="font-bold">{activePayment.phone}</dd></div>
+                <div className="flex justify-between gap-4"><dt className="text-[#526158]">M-PESA receipt</dt><dd className="font-bold">{activePayment.receipt ?? 'Receipt details are being updated'}</dd></div>
+                <div className="flex justify-between gap-4"><dt className="text-[#526158]">Transaction time</dt><dd className="text-right font-bold">{formatDarajaTransactionDate(activePayment.transactionDate)}</dd></div>
+              </dl>
+              <button type="button" onClick={startNewPayment} className="mt-8 min-h-14 w-full rounded-xl bg-[#008a45] text-lg font-extrabold text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#006b36]">
+                NEW PAYMENT
+              </button>
+            </>
+          )}
+          {failed && (
+            <div className="text-center">
+              <CircleAlert className="mx-auto text-[#d93025]" size={38} />
+              <h2 className="mt-3 text-2xl font-extrabold text-[#202124]">Payment was not completed</h2>
+              <p className="mt-2 text-base leading-6 text-[#526158]">
+                {activePayment.resultDescription || 'No payment was recorded as successful. Check the customer phone, then try again.'}
+              </p>
+              <div className="mt-7 grid gap-3 sm:grid-cols-2">
+                <button type="button" onClick={retryPayment} className="min-h-14 rounded-xl bg-[#008a45] text-base font-extrabold text-white">TRY AGAIN</button>
+                <button type="button" onClick={startNewPayment} className="min-h-14 rounded-xl border-2 border-[#008a45] text-base font-extrabold text-[#006b36]">BACK TO PAYMENT FORM</button>
+              </div>
+            </div>
+          )}
+          {cancelled && (
+            <div className="text-center">
+              <CircleAlert className="mx-auto text-[#a06a12]" size={38} />
+              <h2 className="mt-3 text-2xl font-extrabold text-[#202124]">Customer cancelled the payment.</h2>
+              <div className="mt-7 grid gap-3 sm:grid-cols-2">
+                <button type="button" onClick={retryPayment} className="min-h-14 rounded-xl bg-[#008a45] text-base font-extrabold text-white">TRY AGAIN</button>
+                <button type="button" onClick={startNewPayment} className="min-h-14 rounded-xl border-2 border-[#008a45] text-base font-extrabold text-[#006b36]">BACK TO PAYMENT FORM</button>
+              </div>
+            </div>
+          )}
+          {timedOut && (
+            <div className="text-center">
+              <CircleAlert className="mx-auto text-[#a06a12]" size={38} />
+              <h2 className="mt-3 text-2xl font-extrabold text-[#202124]">Payment confirmation is taking longer than expected. Check transaction status before trying again.</h2>
+              <button type="button" onClick={() => void checkStatusNow()} className="mt-7 min-h-14 w-full rounded-xl border-2 border-[#008a45] text-lg font-extrabold text-[#006b36]">CHECK STATUS</button>
+            </div>
+          )}
+        </section>
+      ) : !canRequest ? (
+        <div className="rounded-3xl border border-[#f2d9a5] bg-white p-6 text-lg leading-7 text-[#715620]">
+          <p className="font-extrabold">Payment requests are not available yet.</p>
+          <p className="mt-2">Your business and payment setup must be approved before you can request a payment.</p>
+          {account?.environment === 'SANDBOX' && <p className="mt-3 font-bold">Only Sandbox is configured. Sandbox requests do not send a live customer prompt.</p>}
+          {error && <p role="alert" className="mt-3 rounded-xl bg-red-50 p-3 text-base text-red-700">{error}</p>}
+        </div>
+      ) : (
+        <form onSubmit={sendRequest} className="rounded-3xl border border-[#e1eae4] bg-white p-6 shadow-sm sm:p-8">
+          {accounts.length > 1 && (
+            <label className="mb-6 block text-base font-bold text-[#202124]">
+              PAYMENT METHOD
+              <select
+                value={selectedAccountId}
+                onChange={(event) => {
+                  setSelectedAccountId(event.target.value)
+                  setCustomerAccountReference('')
+                }}
+                className="mt-2 h-14 w-full rounded-xl border-2 border-[#cfdad3] bg-white px-4 text-base outline-none focus:border-[#008a45]"
+              >
+                {accounts.map((method) => (
+                  <option key={method.id} value={method.id}>
+                    {method.method_code === 'BUY_GOODS'
+                      ? `Buy Goods · Till ${method.party_b_shortcode}`
+                      : method.method_code === 'PAYBILL_FIXED'
+                        ? `PayBill · Fixed account ${method.account_reference}`
+                        : method.method_code === 'PAYBILL_CUSTOMER'
+                          ? 'PayBill · Customer account'
+                          : 'PayBill · No customer account'}
+                    {' · '}{method.environment}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {account?.method_code === 'BUY_GOODS' && (
+            <p className="mb-5 rounded-xl bg-[#edf7f1] p-4 text-sm leading-6 text-[#315940]">
+              Buy Goods · Store {account.business_shortcode} · Till {account.party_b_shortcode}
+            </p>
+          )}
+          {account?.method_code === 'PAYBILL_FIXED' && (
+            <p className="mb-5 rounded-xl bg-[#edf7f1] p-4 text-sm leading-6 text-[#315940]">
+              PayBill {account.business_shortcode}. Account reference {account.account_reference} is already configured.
+            </p>
+          )}
+          {account?.method_code === 'PAYBILL_CUSTOMER' && (
+            <label className="mb-5 block text-base font-bold text-[#202124]">
+              CUSTOMER ACCOUNT REFERENCE
+              <input
+                required
+                maxLength={12}
+                pattern="[A-Za-z0-9]{1,12}"
+                autoComplete="off"
+                value={customerAccountReference}
+                onChange={(event) => setCustomerAccountReference(event.target.value)}
+                className="mt-2 h-14 w-full rounded-xl border-2 border-[#cfdad3] px-4 text-base outline-none focus:border-[#008a45]"
+                placeholder="Enter account reference"
+              />
+              <span className="mt-1 block text-sm font-normal text-[#526158]">PayBill {account.business_shortcode}</span>
+            </label>
+          )}
+          {account?.method_code === 'PAYBILL_NONE' && (
+            <p className="mb-5 rounded-xl bg-[#edf7f1] p-4 text-sm leading-6 text-[#315940]">
+              PayBill {account.business_shortcode} · No customer account reference is required.
+            </p>
+          )}
+          {account?.environment === 'SANDBOX' && (
+            <p className="mb-5 rounded-xl bg-[#fff9e8] p-4 text-base leading-6 text-[#715620]">
+              Sandbox mode: this is a simulation and will not send a live M-PESA prompt.
+            </p>
+          )}
+          <label className="block text-lg font-bold text-[#202124]">
+            CUSTOMER PHONE NUMBER
+            <span className="relative mt-2 block">
+              <Phone className="absolute left-4 top-1/2 -translate-y-1/2 text-[#526158]" size={22} />
+              <input
+                required
+                type="tel"
+                inputMode="tel"
+                autoComplete="tel"
+                value={phone}
+                onChange={(event) => setPhone(event.target.value)}
+                className="h-16 w-full rounded-xl border-2 border-[#cfdad3] pl-12 pr-4 text-xl outline-none focus:border-[#008a45] focus:ring-2 focus:ring-[#008a45]/20"
+                placeholder="Enter M-PESA phone number"
+                aria-describedby="phone-help"
+              />
+            </span>
+          </label>
+          <p id="phone-help" className="mt-2 text-sm leading-6 text-[#526158]">For example, 0712 345 678 or 0112 345 678.</p>
+
+          <label className="mt-6 block text-lg font-bold text-[#202124]">
+            AMOUNT
+            <span className="mt-2 flex h-16 items-center rounded-xl border-2 border-[#cfdad3] focus-within:border-[#008a45] focus-within:ring-2 focus-within:ring-[#008a45]/20">
+              <span className="pl-4 text-base font-bold text-[#526158]">KSh</span>
+              <input
+                required
+                type="number"
+                inputMode="numeric"
+                min="1"
+                max="1000000"
+                step="1"
+                value={amount}
+                onChange={(event) => setAmount(event.target.value)}
+                className="h-full min-w-0 flex-1 rounded-xl bg-transparent px-3 text-xl outline-none"
+                placeholder="Enter amount"
+              />
+            </span>
+          </label>
+
+          {error && <p role="alert" className="mt-5 rounded-xl bg-red-50 p-4 text-base leading-6 text-[#d93025]">{error}</p>}
+          <button
+            type="submit"
+            disabled={submitting}
+            className="mt-8 inline-flex min-h-16 w-full items-center justify-center gap-3 rounded-xl bg-[#008a45] px-5 text-xl font-extrabold text-white shadow-sm transition-colors hover:bg-[#006b36] focus-visible:outline focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-[#006b36] disabled:cursor-wait disabled:opacity-60"
+          >
+            {submitting ? <><LoaderCircle className="animate-spin" size={24} /> SENDING…</> : <><Send size={23} /> SEND STK PUSH</>}
+          </button>
+        </form>
+      )}
+    </section>
   )
 }

@@ -65,5 +65,7 @@ export function normalizePhoneInput(phone: string): string {
 
 export function isValidKenyanPhone(phone: string): boolean {
   const digits = normalizePhoneInput(phone)
-  return /^254\d{9}$/.test(digits) || /^7\d{8}$/.test(digits) || /^0?7\d{8}$/.test(digits)
+  return /^254[17]\d{8}$/.test(digits)
+    || /^[17]\d{8}$/.test(digits)
+    || /^0[17]\d{8}$/.test(digits)
 }

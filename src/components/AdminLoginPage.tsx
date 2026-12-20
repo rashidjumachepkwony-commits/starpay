@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { isSupabaseConfigured, supabase } from '../lib/supabase'
 
 export function AdminLoginPage() {
-  const [email, setEmail] = useState('')
+  const [email, setEmail] = useState(() => window.localStorage.getItem('starpay.rememberedAdminEmail') ?? '')
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -24,8 +24,8 @@ export function AdminLoginPage() {
       setError(loginError.message)
       return
     }
+    window.localStorage.setItem('starpay.rememberedAdminEmail', email)
 
-    // Redirect SUPER_ADMIN to admin area, others to dashboard
     if (data.user) {
       const { data: profile } = await supabase
         .from('profiles')
@@ -37,9 +37,14 @@ export function AdminLoginPage() {
         navigate('/admin')
         return
       }
+
+      // Not SUPER_ADMIN — sign out and show error
+      await supabase.auth.signOut()
+      setError('Super administrator access required. Please use the merchant login instead.')
+      return
     }
 
-    navigate('/dashboard')
+    navigate('/request-payment')
   }
 
   return (
@@ -54,6 +59,7 @@ export function AdminLoginPage() {
           <label className="block text-sm font-bold text-[#35483c]">Password
             <input required type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} className="mt-2 h-12 w-full rounded-xl border border-[#dce6df] px-4 outline-none focus:border-[#08783e]" />
           </label>
+          <p className="text-sm text-[#69786f]">Keep me signed in on this device. Only your email is remembered locally.</p>
           {error && <p className="rounded-xl bg-red-50 p-3 text-sm text-red-700">{error}</p>}
           {notice && <p className="rounded-xl bg-[#edf7f1] p-3 text-sm text-[#08783e]">{notice}</p>}
           <button disabled={submitting || !isSupabaseConfigured} className="h-12 w-full rounded-xl bg-[#08783e] text-sm font-bold text-white disabled:cursor-not-allowed disabled:opacity-50">

@@ -15,7 +15,7 @@ import {
   X,
   Zap,
 } from 'lucide-react'
-import { BrowserRouter, Link, Route, Routes } from 'react-router-dom'
+import { BrowserRouter, Link, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { AuthProvider } from './auth/AuthContext'
 import { ProtectedRoute } from './auth/ProtectedRoute'
 import { AuthPage } from './components/AuthPage'
@@ -26,7 +26,9 @@ import { PaymentSettings } from './components/PaymentSettings'
 import { RequestPayment } from './components/RequestPayment'
 import { TransactionsPage } from './components/TransactionsPage'
 import { AdminArea } from './components/AdminArea'
+import { MerchantLayout } from './components/MerchantLayout'
 import { useAuth } from './auth/AuthContext'
+import { InstallPrompt } from './components/InstallPrompt'
 
 const navItems = [
   ['Features', 'features'],
@@ -54,35 +56,52 @@ function Logo({ light = false }: { light?: boolean }) {
 function Header() {
   const [open, setOpen] = useState(false)
   const { role } = useAuth()
+  const location = useLocation()
+  const merchantWorkspace = new Set(['/dashboard', '/settings/payment', '/request-payment', '/transactions'])
+  const loginPage = location.pathname === '/login'
+
+  if (merchantWorkspace.has(location.pathname)) return null
 
   return (
     <header className="sticky top-0 z-50 border-b border-[#e7eee9] bg-white/95 backdrop-blur">
       <div className="mx-auto flex h-[72px] max-w-7xl items-center justify-between px-5 lg:px-8">
         <Logo />
-        <nav className="hidden items-center gap-7 lg:flex" aria-label="Main navigation">
-          {navItems.map(([label, id]) => (
-            <a key={id} href={`/#${id}`} className="text-sm font-semibold text-[#526158] transition hover:text-[#08783e]">
-              {label}
-            </a>
-          ))}
-        </nav>
-        <div className="hidden items-center gap-3 lg:flex">
-          {role === 'SUPER_ADMIN' && <Link to="/admin" className="px-4 py-2.5 text-sm font-bold text-[#08783e]">Admin</Link>}
-          <Link to="/admin-login" className="px-4 py-2.5 text-sm font-bold text-[#23392c]">Admin Login</Link>
-          <Link to="/login" className="px-4 py-2.5 text-sm font-bold text-[#23392c]">Merchant Login</Link>
-          <Link to="/register" className="rounded-xl bg-[#08783e] px-5 py-3 text-sm font-bold text-white shadow-[0_8px_24px_rgba(8,120,62,.18)] transition hover:bg-[#066934]">
-            Register Your Shop
+        {loginPage && (
+          <Link
+            to="/admin-login"
+            className="rounded-lg border border-[#dce6df] px-3 py-2 text-sm font-bold text-[#23392c] sm:px-4"
+          >
+            Admin Login
           </Link>
-        </div>
-        <button className="grid h-10 w-10 place-items-center rounded-lg border border-[#dde6df] lg:hidden" onClick={() => setOpen(!open)} aria-label="Toggle navigation">
-          {open ? <X size={20} /> : <Menu size={20} />}
-        </button>
+        )}
+        {!loginPage && (
+          <>
+            <nav className="hidden items-center gap-7 lg:flex" aria-label="Main navigation">
+              {navItems.map(([label, id]) => (
+                <a key={id} href={`/welcome#${id}`} className="text-sm font-semibold text-[#526158] transition hover:text-[#08783e]">
+                  {label}
+                </a>
+              ))}
+            </nav>
+            <div className="hidden items-center gap-3 lg:flex">
+              {role === 'SUPER_ADMIN' && <Link to="/admin" className="px-4 py-2.5 text-sm font-bold text-[#08783e]">Admin</Link>}
+              <Link to="/admin-login" className="px-4 py-2.5 text-sm font-bold text-[#23392c]">Admin Login</Link>
+              <Link to="/login" className="px-4 py-2.5 text-sm font-bold text-[#23392c]">Merchant Login</Link>
+              <Link to="/register" className="rounded-xl bg-[#08783e] px-5 py-3 text-sm font-bold text-white shadow-[0_8px_24px_rgba(8,120,62,.18)] transition hover:bg-[#066934]">
+                Register Your Shop
+              </Link>
+            </div>
+            <button className="grid h-10 w-10 place-items-center rounded-lg border border-[#dde6df] lg:hidden" onClick={() => setOpen(!open)} aria-label="Toggle navigation">
+              {open ? <X size={20} /> : <Menu size={20} />}
+            </button>
+          </>
+        )}
       </div>
-      {open && (
+      {!loginPage && open && (
         <nav className="border-t border-[#e7eee9] bg-white px-5 py-4 lg:hidden">
           <div className="flex flex-col gap-1">
             {navItems.map(([label, id]) => (
-              <a key={id} href={`/#${id}`} onClick={() => setOpen(false)} className="rounded-lg px-3 py-3 text-sm font-semibold text-[#526158]">{label}</a>
+              <a key={id} href={`/welcome#${id}`} onClick={() => setOpen(false)} className="rounded-lg px-3 py-3 text-sm font-semibold text-[#526158]">{label}</a>
             ))}
             {role === 'SUPER_ADMIN' && <Link to="/admin" onClick={() => setOpen(false)} className="rounded-lg px-3 py-3 text-sm font-bold text-[#08783e]">Admin</Link>}
             <Link to="/admin-login" onClick={() => setOpen(false)} className="rounded-lg px-3 py-3 text-sm font-bold text-[#23392c]">Admin Login</Link>
@@ -269,7 +288,19 @@ function LandingPage() {
   )
 }
 
+function EntryRedirect() {
+  const { user, role, loading, roleLoading } = useAuth()
+  if (loading || (user && roleLoading)) {
+    return <main className="grid min-h-[calc(100vh-72px)] place-items-center bg-[#f5f8f6]"><div className="h-9 w-9 animate-spin rounded-full border-4 border-[#dce8e0] border-t-[#008a45]" /></main>
+  }
+  if (!user) return <Navigate to="/login" replace />
+  return <Navigate to={role === 'SUPER_ADMIN' ? '/admin' : '/request-payment'} replace />
+}
+
 function Footer() {
+  const location = useLocation()
+  if (['/login', '/dashboard', '/settings/payment', '/request-payment', '/transactions'].includes(location.pathname)) return null
+
   return (
     <footer className="border-t border-[#e7eee9] bg-white">
       <div className="mx-auto flex max-w-7xl flex-col gap-5 px-5 py-8 md:flex-row md:items-center md:justify-between lg:px-8">
@@ -285,21 +316,25 @@ export default function App() {
     <AuthProvider>
       <BrowserRouter>
         <Header />
+        <InstallPrompt />
         <Routes>
-          <Route path="/" element={<LandingPage />} />
+          <Route path="/" element={<EntryRedirect />} />
+          <Route path="/welcome" element={<LandingPage />} />
           <Route path="/login" element={<AuthPage mode="login" />} />
           <Route path="/admin-login" element={<AdminLoginPage />} />
           <Route path="/register" element={<AuthPage mode="register" />} />
           <Route path="/forgot-password" element={<ForgotPasswordPage />} />
           <Route path="/update-password" element={<UpdatePasswordPage />} />
+          <Route path="/admin" element={<AdminArea />} />
           <Route element={<ProtectedRoute />}>
-            <Route path="/dashboard" element={<Dashboard />} />
-            <Route path="/settings/payment" element={<PaymentSettings />} />
-            <Route path="/request-payment" element={<RequestPayment />} />
-            <Route path="/transactions" element={<TransactionsPage />} />
-            <Route path="/admin" element={<AdminArea />} />
+            <Route element={<MerchantLayout />}>
+              <Route path="/dashboard" element={<Dashboard />} />
+              <Route path="/settings/payment" element={<PaymentSettings />} />
+              <Route path="/request-payment" element={<RequestPayment />} />
+              <Route path="/transactions" element={<TransactionsPage />} />
+            </Route>
           </Route>
-          <Route path="*" element={<LandingPage />} />
+          <Route path="*" element={<EntryRedirect />} />
         </Routes>
         <Footer />
       </BrowserRouter>
