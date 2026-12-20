@@ -430,8 +430,8 @@ export function PaymentSettings() {
                         : 'PayBill · No customer account'
                   return (
                     <article key={item.id} className="rounded-xl border border-[#e3ebe6] p-4">
-                      <div className="flex items-start justify-between gap-3">
-                        <div>
+                      <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
+                        <div className="min-w-0">
                           <h3 className="font-extrabold text-[#10251a]">{title}</h3>
                           <p className="mt-1 text-sm text-[#35483c]">
                             {item.method_code === 'BUY_GOODS'
@@ -469,8 +469,15 @@ export function PaymentSettings() {
                 )}
               </div>
 
-              {formOpen && <div className="mt-7 border-t border-[#e7eee9] pt-6">
-              <h2 className="text-lg font-extrabold text-[#10251a]">{currentAccount ? 'Edit payment method' : 'Add payment method'}</h2>
+              {formOpen && (
+              <div className="fixed inset-0 z-50 overflow-y-auto bg-black/40 p-0 lg:relative lg:z-auto lg:mt-7 lg:overflow-visible lg:border-t lg:border-[#e7eee9] lg:bg-transparent lg:p-0">
+              <div className="mx-auto min-h-full w-full max-w-3xl rounded-none bg-white p-5 pb-24 sm:p-7 lg:min-h-0 lg:rounded-none lg:p-0 lg:pt-6 lg:pb-0">
+              <div className="flex items-start justify-between gap-4">
+                <h2 className="text-lg font-extrabold text-[#10251a]">{currentAccount ? 'Edit payment method' : 'Add payment method'}</h2>
+                <button type="button" onClick={() => setFormOpen(false)} className="grid h-11 w-11 shrink-0 place-items-center rounded-xl border border-[#dce6df] lg:hidden" aria-label="Close payment method form">
+                  ×
+                </button>
+              </div>
 
               {currentAccount && (
                 <div className="mt-5 rounded-xl border border-[#e3ebe6] p-4">
@@ -585,7 +592,9 @@ export function PaymentSettings() {
                   Request credential deletion
                 </button>
               )}
-              </div>}
+              </div>
+              </div>
+              )}
             </section>
           </>
         )}

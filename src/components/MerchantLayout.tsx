@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
-import { BarChart3, CreditCard, History, LogOut, Menu, X, Zap } from 'lucide-react'
+import { BarChart3, CreditCard, FileText, History, LogOut, Menu, X, Zap } from 'lucide-react'
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext'
 import { supabase } from '../lib/supabase'
@@ -8,6 +8,7 @@ const merchantLinks = [
   { to: '/request-payment', label: 'Request payment', icon: Zap },
   { to: '/dashboard', label: 'Dashboard', icon: BarChart3 },
   { to: '/transactions', label: 'Transaction history', icon: History },
+  { to: '/reports', label: 'Reports', icon: FileText },
   { to: '/settings/payment', label: 'Payment settings', icon: CreditCard },
 ]
 

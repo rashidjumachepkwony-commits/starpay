@@ -29,6 +29,7 @@ const Dashboard = lazy(() => import('./components/Dashboard').then((module) => (
 const PaymentSettings = lazy(() => import('./components/PaymentSettings').then((module) => ({ default: module.PaymentSettings })))
 const RequestPayment = lazy(() => import('./components/RequestPayment').then((module) => ({ default: module.RequestPayment })))
 const TransactionsPage = lazy(() => import('./components/TransactionsPage').then((module) => ({ default: module.TransactionsPage })))
+const ReportsPage = lazy(() => import('./components/ReportsPage').then((module) => ({ default: module.ReportsPage })))
 const AdminArea = lazy(() => import('./components/AdminArea').then((module) => ({ default: module.AdminArea })))
 
 const navItems = [
@@ -300,7 +301,7 @@ function EntryRedirect() {
 
 function Footer() {
   const location = useLocation()
-  if (['/login', '/dashboard', '/settings/payment', '/request-payment', '/transactions'].includes(location.pathname)) return null
+  if (['/login', '/dashboard', '/settings/payment', '/request-payment', '/transactions', '/reports'].includes(location.pathname)) return null
 
   return (
     <footer className="border-t border-[#e7eee9] bg-white">
@@ -334,6 +335,7 @@ export default function App() {
                 <Route path="/settings/payment" element={<PaymentSettings />} />
                 <Route path="/request-payment" element={<RequestPayment />} />
                 <Route path="/transactions" element={<TransactionsPage />} />
+                <Route path="/reports" element={<ReportsPage />} />
               </Route>
             </Route>
             <Route path="*" element={<EntryRedirect />} />

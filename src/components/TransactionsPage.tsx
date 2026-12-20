@@ -198,7 +198,27 @@ export function TransactionsPage() {
           <p className="mt-6 rounded-xl bg-red-50 p-4 text-sm text-red-700">{error}</p>
         ) : (
           <>
-            <section className="mt-6 overflow-x-auto rounded-2xl border border-[#e1eae4] bg-white">
+            <section className="mt-6 space-y-3 md:hidden">
+              {pageRows.length === 0 ? (
+                <div className="rounded-2xl border border-[#e1eae4] bg-white px-4 py-10 text-center text-[#7b887f]">No transactions match your filters.</div>
+              ) : pageRows.map((tx) => (
+                <article key={tx.id} className="rounded-2xl border border-[#e1eae4] bg-white p-4">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="font-extrabold text-[#10251a]">{formatKes(Number(tx.amount))}</p>
+                      <p className="mt-1 text-xs text-[#7b887f]">{formatDateTime(tx.created_at)}</p>
+                      <p className="mt-2 truncate text-sm text-[#35483c]">{tx.customer_phone}</p>
+                    </div>
+                    <span className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-bold ${statusBadgeClass(tx.status)}`}>{statusLabel(tx.status)}</span>
+                  </div>
+                  <div className="mt-3 flex items-center justify-between gap-3 border-t border-[#eef2ef] pt-3">
+                    <p className="truncate text-xs text-[#69786f]">{tx.description ?? 'Payment'} · {getReceiptNumber(tx.metadata)}</p>
+                    <button onClick={() => setSelectedTx(tx)} className="min-h-11 shrink-0 rounded-lg border border-[#dce6df] px-3 text-sm font-bold text-[#08783e]">Details</button>
+                  </div>
+                </article>
+              ))}
+            </section>
+            <section className="mt-6 hidden overflow-x-auto rounded-2xl border border-[#e1eae4] bg-white md:block">
               <table className="w-full min-w-[760px] text-left text-sm">
                 <thead className="bg-[#f4f8f5] text-xs uppercase tracking-wider text-[#7b887f]">
                   <tr>
@@ -246,7 +266,7 @@ export function TransactionsPage() {
 
       {selectedTx && (
         <div className="fixed inset-0 z-50 grid place-items-center bg-black/40 p-4" onClick={() => setSelectedTx(null)}>
-          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
+          <div className="max-h-[calc(100vh-2rem)] w-full max-w-md overflow-y-auto rounded-2xl bg-white p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-start justify-between">
               <h2 className="text-xl font-extrabold text-[#10251a]">Transaction details</h2>
               <button onClick={() => setSelectedTx(null)} className="text-[#7b887f]"><X size={20} /></button>

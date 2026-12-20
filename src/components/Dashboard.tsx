@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { ArrowRight, BarChart3, Building2, CreditCard, LogOut, Send, ShieldCheck, Users } from 'lucide-react'
+import { ArrowRight, BarChart3, Building2, CreditCard, FileText, LogOut, Send, ShieldCheck, Users } from 'lucide-react'
 import { Link, useNavigate } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../auth/AuthContext'
@@ -173,6 +173,9 @@ export function Dashboard() {
                   </Link>
                   <Link to="/transactions" className="inline-flex h-11 items-center gap-2 rounded-xl border border-[#dce6df] px-5 text-sm font-bold text-[#08783e]">
                     <BarChart3 size={16} /> View all transactions
+                  </Link>
+                  <Link to="/reports" className="inline-flex h-11 items-center gap-2 rounded-xl border border-[#dce6df] px-5 text-sm font-bold text-[#08783e]">
+                    <FileText size={16} /> Financial reports
                   </Link>
                   <Link to="/employees" className="inline-flex h-11 items-center gap-2 rounded-xl border border-[#dce6df] px-5 text-sm font-bold text-[#08783e]">
                     <Users size={16} /> Manage employees
