@@ -1,8 +1,13 @@
-const CACHE_NAME = 'starpay-shell-v2'
+const CACHE_NAME = 'starpay-shell-v3'
 const SHELL = ['/']
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(SHELL)))
+  event.waitUntil(
+    Promise.all([
+      caches.open(CACHE_NAME).then((cache) => cache.addAll(SHELL)),
+      self.skipWaiting(),
+    ]),
+  )
 })
 
 self.addEventListener('activate', (event) => {
@@ -10,7 +15,7 @@ self.addEventListener('activate', (event) => {
     Promise.all([
       self.clients.claim(),
       caches.keys().then((keys) =>
-        Promise.all(keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key))),
+        Promise.all(keys.filter((key) => key.startsWith('starpay-shell-') && key !== CACHE_NAME).map((key) => caches.delete(key))),
       ),
     ]),
   )
@@ -18,5 +23,5 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   if (event.request.mode !== 'navigate') return
-  event.respondWith(fetch(event.request).catch(() => caches.match('/')))
+  event.respondWith(fetch(event.request, { cache: 'no-store' }).catch(() => caches.match('/')))
 })

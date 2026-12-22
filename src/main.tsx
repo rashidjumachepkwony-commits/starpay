@@ -5,9 +5,11 @@ import App from './App.tsx'
 
 if ('serviceWorker' in navigator && import.meta.env.PROD) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').catch((error: unknown) => {
-      console.error('Unable to register STARPay offline support', error)
-    })
+    navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' })
+      .then((registration) => registration.update())
+      .catch((error: unknown) => {
+        console.error('Unable to register or update STARPay offline support', error)
+      })
   })
 }
 
