@@ -1,7 +1,6 @@
 import { authenticate, isSuperAdmin } from '../_shared/auth.ts'
 import { jsonResponse, optionsResponse, readJson } from '../_shared/http.ts'
 import {
-  assertReachableCallbackUrl,
   formatDarajaTimestamp,
   getAccessToken,
   getDarajaBaseUrl,
@@ -9,8 +8,10 @@ import {
   initiateStkPush,
   normalizePhoneNumber,
   parseDarajaCallback,
+  PENDING_DARAJA_TRANSACTION_STATUSES,
+  validateCallbackUrl,
 } from '../_shared/daraja.ts'
-import { decryptCredentials } from '../_shared/encryption.ts'
+import { databaseByteaToBase64, decryptCredentials } from '../_shared/encryption.ts'
 import { resolveAccountReference } from '../_shared/payment-method.ts'
 import { checkRateLimit, createRateLimitHeaders, recordAuditEvent } from '../_shared/ratelimit.ts'
 
@@ -26,34 +27,6 @@ function asRecord(value: unknown): Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     ? value as Record<string, unknown>
     : {}
-}
-
-function ensureBase64(value: unknown): string {
-  if (typeof value === 'string') {
-    const str = value
-    // PostgREST returns bytea as a PostgreSQL hex string like "\x00e7ee..."
-    if (str.startsWith('\\x')) {
-      const hex = str.slice(2)
-      const bytes = new Uint8Array(hex.length / 2)
-      for (let i = 0; i < hex.length; i += 2) {
-        bytes[i / 2] = parseInt(hex.slice(i, i + 2), 16)
-      }
-      let binary = ''
-      for (let i = 0; i < bytes.byteLength; i++) binary += String.fromCharCode(bytes[i])
-      return btoa(binary)
-    }
-    return str
-  }
-  if (value === null || value === undefined) return ''
-  if (typeof value === 'object') {
-    const arr = value as Uint8Array
-    if (arr && arr.byteLength) {
-      let binary = ''
-      for (let i = 0; i < arr.byteLength; i++) binary += String.fromCharCode(arr[i])
-      return btoa(binary)
-    }
-  }
-  return String(value)
 }
 
 Deno.serve(async (request) => {
@@ -240,8 +213,8 @@ Deno.serve(async (request) => {
       return jsonResponse(request, { error: 'Payment credentials are unavailable' }, 400, headers)
     }
 
-    const ciphertextBase64 = ensureBase64(configResult.data.ciphertext)
-    const nonceBase64 = ensureBase64(configResult.data.nonce)
+    const ciphertextBase64 = databaseByteaToBase64(configResult.data.ciphertext)
+    const nonceBase64 = databaseByteaToBase64(configResult.data.nonce)
 
     let creds: Awaited<ReturnType<typeof decryptCredentials>>
     try {
@@ -260,9 +233,9 @@ Deno.serve(async (request) => {
       return jsonResponse(request, { error: 'DARAJA_CALLBACK_URL is required' }, 503, headers)
     }
     try {
-      await assertReachableCallbackUrl(callbackUrl)
+      validateCallbackUrl(callbackUrl)
     } catch (error) {
-      return jsonResponse(request, { error: error instanceof Error ? error.message : 'Callback URL is unreachable' }, 503, headers)
+      return jsonResponse(request, { error: error instanceof Error ? error.message : 'Invalid callback URL' }, 503, headers)
     }
     const accessToken = await getAccessToken(consumer_key, consumer_secret, envBaseUrl)
 
@@ -433,7 +406,7 @@ Deno.serve(async (request) => {
           callback_processed: true,
           processed_at: callbackAt,
           updated_at: callbackAt,
-        }).eq('id', transaction.id)
+        }).eq('id', transaction.id).in('status', [...PENDING_DARAJA_TRANSACTION_STATUSES])
         if (callbackTransactionUpdate.error) throw callbackTransactionUpdate.error
         const callbackUpdate = await context.db.from('transaction_callbacks').update({
           transaction_id: transaction.id,
@@ -465,7 +438,7 @@ Deno.serve(async (request) => {
       rate_limit: { remaining: rateLimit.remaining, reset_at: rateLimit.resetAt },
     }, 200, headers)
   } catch (error) {
-    console.error('STK Push initiation failed', error?.message ?? String(error))
-    return jsonResponse(request, { error: 'Could not initiate the STK Push request', detail: error?.message ?? String(error) }, 500)
+    console.error('STK Push initiation failed', error instanceof Error ? error.message : String(error))
+    return jsonResponse(request, { error: 'Could not initiate the STK Push request' }, 500)
   }
 })

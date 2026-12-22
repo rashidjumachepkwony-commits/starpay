@@ -1,24 +1,15 @@
 import { authenticate, isSuperAdmin } from '../_shared/auth.ts'
 import { jsonResponse, optionsResponse, readJson } from '../_shared/http.ts'
-import { getAccessToken, getDarajaBaseUrl, formatDarajaTimestamp, queryStkStatus } from '../_shared/daraja.ts'
-import { decryptCredentials } from '../_shared/encryption.ts'
-
-function databaseByteaToBase64(value: unknown): string {
-  if (typeof value !== 'string') throw new Error('Stored payment credential is invalid')
-  if (!value.startsWith('\\x')) return value
-
-  const hex = value.slice(2)
-  if (hex.length % 2 !== 0 || !/^[0-9a-f]*$/i.test(hex)) {
-    throw new Error('Stored payment credential is invalid')
-  }
-  const bytes = new Uint8Array(hex.length / 2)
-  for (let index = 0; index < hex.length; index += 2) {
-    bytes[index / 2] = Number.parseInt(hex.slice(index, index + 2), 16)
-  }
-  let binary = ''
-  for (const byte of bytes) binary += String.fromCharCode(byte)
-  return btoa(binary)
-}
+import {
+  canApplyDarajaCallback,
+  getAccessToken,
+  getDarajaBaseUrl,
+  formatDarajaTimestamp,
+  getDarajaQueryTransactionStatus,
+  PENDING_DARAJA_TRANSACTION_STATUSES,
+  queryStkStatus,
+} from '../_shared/daraja.ts'
+import { databaseByteaToBase64, decryptCredentials } from '../_shared/encryption.ts'
 
 function asRecord(value: unknown): Record<string, unknown> {
   if (typeof value === 'string') {
@@ -142,6 +133,40 @@ Deno.serve(async (request) => {
         }, 502)
       }
       providerQuery = queryResult.data
+      const reconciledStatus = getDarajaQueryTransactionStatus(providerQuery)
+      if (reconciledStatus && canApplyDarajaCallback(txResult.data.status)) {
+        const now = new Date().toISOString()
+        const updateResult = await context.db
+          .from('transactions')
+          .update({
+            status: reconciledStatus,
+            metadata: {
+              ...metadata,
+              provider_result_code: String(providerQuery?.ResultCode),
+              provider_result_description: providerQuery?.ResultDesc,
+              provider_status_queried_at: now,
+            },
+            processed_at: now,
+            updated_at: now,
+          })
+          .eq('id', txResult.data.id)
+          .in('status', [...PENDING_DARAJA_TRANSACTION_STATUSES])
+          .select('status')
+          .maybeSingle()
+        if (updateResult.error) throw updateResult.error
+
+        if (updateResult.data) {
+          txResult.data.status = updateResult.data.status
+        } else {
+          const currentTransaction = await context.db
+            .from('transactions')
+            .select('status')
+            .eq('id', txResult.data.id)
+            .single()
+          if (currentTransaction.error) throw currentTransaction.error
+          txResult.data.status = currentTransaction.data.status
+        }
+      }
     }
 
     const result = {

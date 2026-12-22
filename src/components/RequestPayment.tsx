@@ -116,6 +116,7 @@ export function RequestPayment() {
   const [activePayment, setActivePayment] = useState<ActivePayment | null>(null)
   const [networkError, setNetworkError] = useState(false)
   const [statusError, setStatusError] = useState('')
+  const [checkingStatus, setCheckingStatus] = useState(false)
   const [pollPaused, setPollPaused] = useState(false)
   const [statusCheckKey, setStatusCheckKey] = useState(0)
   const [idempotencyKey, setIdempotencyKey] = useState(() => newIdempotencyKey())
@@ -346,10 +347,12 @@ export function RequestPayment() {
           ? String((sendError as { message: unknown }).message)
           : 'The payment request could not be completed.'
       const context = (sendError as unknown as { context?: Response }).context
+      let responseCode = ''
       if (context && typeof context.json === 'function') {
         try {
           const body = await context.json()
           if (body?.error) detail = body.error
+          if (typeof body?.code === 'string') responseCode = body.code
           if (body?.code === 'DARAJA_REJECTED' || body?.code === 'PREVIOUS_REQUEST_FAILED') {
             setIdempotencyKey(newIdempotencyKey())
           }
@@ -357,9 +360,38 @@ export function RequestPayment() {
           // Keep the original Edge Function error.
         }
       }
-      setSubmittingPayment(null)
+
       const lowerDetail = detail.toLowerCase()
-      setError(lowerDetail.includes('timeout') || lowerDetail.includes('network')
+      const uncertain = responseCode === 'DARAJA_UNCONFIRMED'
+        || lowerDetail.includes('timeout')
+        || lowerDetail.includes('timed out')
+        || lowerDetail.includes('network')
+        || (typeof context?.status === 'number' && context.status >= 500 && responseCode !== 'DARAJA_REJECTED')
+      if (uncertain) {
+        const { data: recoveredTransaction, error: recoveryError } = await supabase
+          .from('transactions')
+          .select('id,status,metadata,processed_at')
+          .eq('idempotency_key', idempotencyKey)
+          .eq('merchant_id', merchant.id)
+          .maybeSingle()
+        if (recoveryError) {
+          console.error('Unable to recover an uncertain payment request', recoveryError)
+        } else if (recoveredTransaction && isTransactionStatus(recoveredTransaction.status)) {
+          setActivePayment(readPaymentSnapshot(
+            recoveredTransaction as TransactionSnapshot,
+            requestedPhone,
+            requestedAmount,
+            customerAccountReference,
+          ))
+          setSubmittingPayment(null)
+          setPollPaused(false)
+          setNetworkError(false)
+          return
+        }
+      }
+
+      setSubmittingPayment(null)
+      setError(lowerDetail.includes('timeout') || lowerDetail.includes('timed out') || lowerDetail.includes('network')
         ? 'Connection problem. We could not confirm whether Safaricom received the request. Check transaction history before retrying.'
         : detail)
       return
@@ -368,7 +400,7 @@ export function RequestPayment() {
     const transaction = data?.transaction && typeof data.transaction === 'object'
       ? data.transaction as Record<string, unknown>
       : null
-    if (!transaction || typeof transaction.id !== 'string' || typeof data?.provider_request_id !== 'string') {
+    if (!transaction || typeof transaction.id !== 'string') {
       setSubmittingPayment(null)
       setError('Safaricom did not return a confirmed checkout reference. Check transaction history before retrying.')
       return
@@ -376,7 +408,9 @@ export function RequestPayment() {
 
     setActivePayment(readPaymentSnapshot({
       id: transaction.id,
-      status: 'PENDING',
+      status: isTransactionStatus(transaction.status)
+        ? transaction.status
+        : isTransactionStatus(data?.status) ? data.status : 'PENDING',
       metadata: transaction.metadata,
       processed_at: typeof transaction.processed_at === 'string' ? transaction.processed_at : null,
     }, requestedPhone, requestedAmount, customerAccountReference))
@@ -412,9 +446,25 @@ export function RequestPayment() {
   }
 
   async function checkStatusNow() {
+    if (!activePayment || !merchant || !supabase || checkingStatus) return
     setError('')
     setStatusError('')
     setNetworkError(false)
+    setCheckingStatus(true)
+    let queryError: unknown = null
+    try {
+      const result = await supabase.functions.invoke('query-stk-status', {
+        body: { transactionId: activePayment.id, merchantId: merchant.id },
+      })
+      queryError = result.error
+    } catch (error) {
+      queryError = error
+    }
+    if (queryError) {
+      console.error('Unable to query payment status with Daraja', queryError)
+      setStatusError('Safaricom status could not be queried right now. STARPay will continue checking the saved transaction status.')
+    }
+    setCheckingStatus(false)
     setPollPaused(false)
     setStatusCheckKey((key) => key + 1)
   }
@@ -558,8 +608,8 @@ export function RequestPayment() {
                         </p>
                       )}
                       {!submitting && activePayment && (
-                        <button type="button" onClick={() => void checkStatusNow()} className="mt-4 min-h-12 w-full rounded-xl border-2 border-[#008a45] text-sm font-bold text-[#006b36]">
-                          CHECK PAYMENT STATUS
+                        <button type="button" disabled={checkingStatus} onClick={() => void checkStatusNow()} className="mt-4 min-h-12 w-full rounded-xl border-2 border-[#008a45] text-sm font-bold text-[#006b36] disabled:opacity-60">
+                          {checkingStatus ? 'CHECKING WITH SAFARICOM…' : 'CHECK PAYMENT STATUS'}
                         </button>
                       )}
                     </>

@@ -1,5 +1,10 @@
 import { createClient } from 'npm:@supabase/supabase-js@2'
-import { getDarajaTransactionStatus, parseDarajaCallback } from '../_shared/daraja.ts'
+import {
+  canProcessDarajaCallback,
+  getDarajaTransactionStatus,
+  parseDarajaCallback,
+  PENDING_DARAJA_TRANSACTION_STATUSES,
+} from '../_shared/daraja.ts'
 import { readJson } from '../_shared/http.ts'
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -33,7 +38,7 @@ Deno.serve(async (request) => {
     })
     const transactionResult = await db
       .from('transactions')
-      .select('id,metadata')
+      .select('id,metadata,status')
       .eq('provider_request_id', callbackResult.checkoutRequestId)
       .maybeSingle()
     if (transactionResult.error) throw transactionResult.error
@@ -82,7 +87,7 @@ Deno.serve(async (request) => {
     if (!linkedTransaction) {
       const linkedResult = await db
         .from('transactions')
-        .select('id,metadata')
+        .select('id,metadata,status')
         .eq('provider_request_id', callbackResult.checkoutRequestId)
         .maybeSingle()
       if (linkedResult.error) throw linkedResult.error
@@ -91,6 +96,21 @@ Deno.serve(async (request) => {
 
     if (!linkedTransaction) {
       return new Response('Transaction is not available yet', { status: 503 })
+    }
+
+    if (!canProcessDarajaCallback(linkedTransaction.status, result)) {
+      const callbackUpdate = await db
+        .from('transaction_callbacks')
+        .update({ transaction_id: linkedTransaction.id, processed: true })
+        .eq('id', callbackRecord.id)
+      if (callbackUpdate.error) throw callbackUpdate.error
+      return new Response(JSON.stringify({
+        status: 'already_final',
+        transactionStatus: linkedTransaction.status,
+      }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+      })
     }
 
     const now = new Date().toISOString()
@@ -112,6 +132,7 @@ Deno.serve(async (request) => {
         updated_at: now,
       })
       .eq('id', linkedTransaction.id)
+      .in('status', [...PENDING_DARAJA_TRANSACTION_STATUSES, result])
     if (transactionUpdate.error) throw transactionUpdate.error
 
     const callbackUpdate = await db

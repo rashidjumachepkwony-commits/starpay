@@ -87,6 +87,39 @@ describe('Daraja request helpers', () => {
     expect(daraja.getDarajaTransactionStatus('1')).toBe('FAILED')
   })
 
+  it('only allows callbacks to change a transaction that is still in progress', () => {
+    expect(daraja.canApplyDarajaCallback('INITIATED')).toBe(true)
+    expect(daraja.canApplyDarajaCallback('PENDING')).toBe(true)
+    expect(daraja.canApplyDarajaCallback('SUCCESS')).toBe(false)
+    expect(daraja.canApplyDarajaCallback('FAILED')).toBe(false)
+    expect(daraja.canApplyDarajaCallback('REVERSED')).toBe(false)
+  })
+
+  it('allows matching final callbacks to enrich details without replacing a different final result', () => {
+    expect(daraja.canProcessDarajaCallback('PENDING', 'SUCCESS')).toBe(true)
+    expect(daraja.canProcessDarajaCallback('SUCCESS', 'SUCCESS')).toBe(true)
+    expect(daraja.canProcessDarajaCallback('FAILED', 'SUCCESS')).toBe(false)
+  })
+
+  it.each([
+    [{ ResponseCode: '0', ResultCode: '0' }, 'SUCCESS'],
+    [{ ResponseCode: '0', ResultCode: 1032 }, 'CANCELLED'],
+    [{ ResponseCode: '0', ResultCode: '1037' }, 'TIMEOUT'],
+    [{ ResponseCode: '0', ResultCode: '1' }, 'FAILED'],
+  ] as const)('maps a completed Daraja query response to %s', (response, expected) => {
+    expect(daraja.getDarajaQueryTransactionStatus(response)).toBe(expected)
+  })
+
+  it.each([
+    null,
+    {},
+    { ResponseCode: '1', ResultCode: '0' },
+    { ResponseCode: '0' },
+    { ResponseCode: '0', ResultCode: 'pending' },
+  ])('does not reconcile an incomplete or rejected Daraja query response: %s', (response) => {
+    expect(daraja.getDarajaQueryTransactionStatus(response)).toBeNull()
+  })
+
   it('uses the store shortcode and the separate Buy Goods Till number in STK fields', () => {
     const payload = daraja.buildStkPushPayload({
       amount: 1,
@@ -154,23 +187,10 @@ describe('Daraja request helpers', () => {
       .resolves.toEqual(credentials)
   })
 
-  it('rejects callback URLs that are not absolute HTTPS URLs', async () => {
-    await expect(daraja.assertReachableCallbackUrl('/api/daraja-callback')).rejects.toThrow('absolute HTTPS URL')
-    await expect(daraja.assertReachableCallbackUrl('http://example.test/callback')).rejects.toThrow('absolute HTTPS URL')
-  })
-
-  it('requires the callback endpoint health check to respond successfully', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }))
-    vi.stubGlobal('fetch', fetchMock)
-
-    await expect(daraja.assertReachableCallbackUrl('https://example.test/callback')).resolves.toBeUndefined()
-    expect(fetchMock).toHaveBeenCalledWith(
-      new URL('https://example.test/callback'),
-      expect.objectContaining({ method: 'HEAD', redirect: 'manual' }),
-    )
-
-    fetchMock.mockResolvedValueOnce(new Response(null, { status: 404 }))
-    await expect(daraja.assertReachableCallbackUrl('https://example.test/missing')).rejects.toThrow('health check failed: 404')
+  it('validates callback URLs without making a network request', () => {
+    expect(() => daraja.validateCallbackUrl('https://example.test/callback')).not.toThrow()
+    expect(() => daraja.validateCallbackUrl('/api/daraja-callback')).toThrow('absolute HTTPS URL')
+    expect(() => daraja.validateCallbackUrl('http://example.test/callback')).toThrow('absolute HTTPS URL')
   })
 
   it.each([

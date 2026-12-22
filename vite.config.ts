@@ -9,5 +9,6 @@ export default defineConfig({
     environment: 'jsdom',
     setupFiles: './src/test/setup.ts',
     testTimeout: 15000,
+    exclude: ['**/*.runtime.ts', 'node_modules/**', 'dist/**'],
   },
 })

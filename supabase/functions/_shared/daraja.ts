@@ -3,6 +3,26 @@ export const STK_PUSH_PASSKEY = Deno.env.get('DARAJA_LIPA_NA_MPESA_PASSKEY') ?? 
 
 export type PaymentEnvironment = 'SANDBOX' | 'PRODUCTION'
 
+export const PENDING_DARAJA_TRANSACTION_STATUSES = ['INITIATED', 'PENDING'] as const
+
+export function canApplyDarajaCallback(status: string): boolean {
+  return PENDING_DARAJA_TRANSACTION_STATUSES.includes(status as typeof PENDING_DARAJA_TRANSACTION_STATUSES[number])
+}
+
+export function canProcessDarajaCallback(currentStatus: string, callbackStatus: string): boolean {
+  return canApplyDarajaCallback(currentStatus) || currentStatus === callbackStatus
+}
+
+export function getDarajaQueryTransactionStatus(response: Record<string, unknown> | null): ReturnType<typeof getDarajaTransactionStatus> | null {
+  if (!response || String(response.ResponseCode) !== '0') return null
+  const resultCode = response.ResultCode
+  if (
+    (typeof resultCode !== 'string' && typeof resultCode !== 'number')
+    || !/^\d+$/.test(String(resultCode))
+  ) return null
+  return getDarajaTransactionStatus(String(resultCode))
+}
+
 export function getDarajaBaseUrl(environment: PaymentEnvironment): string {
   return environment === 'SANDBOX'
     ? 'https://sandbox.safaricom.co.ke'
@@ -24,7 +44,7 @@ export function formatDarajaTimestamp(date = new Date()): string {
   return `${values.year}${values.month}${values.day}${values.hour}${values.minute}${values.second}`
 }
 
-export async function assertReachableCallbackUrl(callbackUrl: string): Promise<void> {
+export function validateCallbackUrl(callbackUrl: string): void {
   let url: URL
   try {
     url = new URL(callbackUrl)
@@ -33,24 +53,6 @@ export async function assertReachableCallbackUrl(callbackUrl: string): Promise<v
   }
   if (url.protocol !== 'https:' || !url.hostname) {
     throw new Error('DARAJA_CALLBACK_URL must be an absolute HTTPS URL')
-  }
-
-  const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), 5_000)
-  try {
-    const response = await fetch(url, {
-      method: 'HEAD',
-      redirect: 'manual',
-      signal: controller.signal,
-    })
-    if (!response.ok) {
-      throw new Error(`DARAJA_CALLBACK_URL health check failed: ${response.status}`)
-    }
-  } catch (error) {
-    if (error instanceof Error && error.message.startsWith('DARAJA_CALLBACK_URL')) throw error
-    throw new Error('DARAJA_CALLBACK_URL is unreachable')
-  } finally {
-    clearTimeout(timeout)
   }
 }
 
@@ -227,8 +229,21 @@ export function getDarajaTransactionStatus(resultCode: string): 'SUCCESS' | 'FAI
 }
 
 export function parseDarajaCallback(payload: Record<string, unknown>): DarajaCallbackResult {
-  const stkCallback = (payload?.Body?.stkCallback ?? {}) as Record<string, unknown>
-  const itemList = (stkCallback?.CallbackMetadata?.Item ?? []) as Array<Record<string, unknown>>
+  const body = payload.Body
+  const bodyRecord = typeof body === 'object' && body !== null && !Array.isArray(body)
+    ? body as Record<string, unknown>
+    : {}
+  const callback = bodyRecord.stkCallback
+  const stkCallback = typeof callback === 'object' && callback !== null && !Array.isArray(callback)
+    ? callback as Record<string, unknown>
+    : {}
+  const callbackMetadata = stkCallback.CallbackMetadata
+  const metadataRecord = typeof callbackMetadata === 'object' && callbackMetadata !== null && !Array.isArray(callbackMetadata)
+    ? callbackMetadata as Record<string, unknown>
+    : {}
+  const itemList = Array.isArray(metadataRecord.Item)
+    ? metadataRecord.Item as Array<Record<string, unknown>>
+    : []
   const items: Record<string, unknown> = {}
   for (const item of itemList) {
     if (typeof item.Name === 'string') items[item.Name] = item.Value
