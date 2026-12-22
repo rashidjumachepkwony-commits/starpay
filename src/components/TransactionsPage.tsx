@@ -48,6 +48,8 @@ export function TransactionsPage() {
   const [page, setPage] = useState(1)
   const [selectedTx, setSelectedTx] = useState<TransactionRow | null>(null)
   const [totalCount, setTotalCount] = useState(0)
+  const [checkingStatus, setCheckingStatus] = useState(false)
+  const [statusCheckMessage, setStatusCheckMessage] = useState('')
 
   useEffect(() => {
     const timeout = window.setTimeout(() => {
@@ -136,6 +138,43 @@ export function TransactionsPage() {
     setDateTo('')
     setMinAmount('')
     setMaxAmount('')
+  }
+
+  async function checkSelectedStatus() {
+    if (!selectedTx || !supabase || checkingStatus) return
+
+    setCheckingStatus(true)
+    setStatusCheckMessage('')
+    try {
+      const { error: queryError } = await supabase.functions.invoke('query-stk-status', {
+        body: { transactionId: selectedTx.id, merchantId: selectedTx.merchant_id },
+      })
+      if (queryError) throw queryError
+
+      const { data, error: refreshError } = await supabase
+        .from('transactions')
+        .select('id,merchant_id,customer_phone,amount,description,account_reference,payment_type,business_shortcode,status,created_at,processed_at,metadata')
+        .eq('id', selectedTx.id)
+        .maybeSingle()
+      if (refreshError) throw refreshError
+      if (!data) throw new Error('Transaction was not returned after status check')
+
+      const refreshedTransaction = data as TransactionRow
+      setSelectedTx(refreshedTransaction)
+      setTransactions((current) => current.map((transaction) => (
+        transaction.id === refreshedTransaction.id ? refreshedTransaction : transaction
+      )))
+      if (['INITIATED', 'PENDING'].includes(refreshedTransaction.status)) {
+        setStatusCheckMessage('Safaricom has not returned a final result yet. Do not retry the payment.')
+      } else if (refreshedTransaction.status === 'SUCCESS' && getReceiptNumber(refreshedTransaction.metadata) === '—') {
+        setStatusCheckMessage('Payment is confirmed, but Safaricom has not supplied the receipt details yet. Do not resend the payment.')
+      }
+    } catch (statusError) {
+      console.error('Unable to reconcile transaction status', statusError)
+      setStatusCheckMessage('Safaricom status could not be checked. The transaction remains unchanged; try again later.')
+    } finally {
+      setCheckingStatus(false)
+    }
   }
 
   return (
@@ -284,6 +323,19 @@ export function TransactionsPage() {
               {selectedTx.processed_at && <div className="flex justify-between"><dt className="text-[#7b887f]">Processed</dt><dd>{formatDateTime(selectedTx.processed_at)}</dd></div>}
               <div className="pt-2 text-xs text-[#8a958e]">Transaction ID: {selectedTx.id}</div>
             </dl>
+              {['INITIATED', 'PENDING'].includes(selectedTx.status) && (
+                <div className="mt-4">
+                  <button
+                    type="button"
+                    onClick={() => void checkSelectedStatus()}
+                    disabled={checkingStatus}
+                    className="h-11 w-full rounded-xl border-2 border-[#008a45] text-sm font-bold text-[#006b36] disabled:opacity-60"
+                  >
+                    {checkingStatus ? 'CHECKING WITH SAFARICOM…' : 'CHECK PAYMENT STATUS'}
+                  </button>
+                  {statusCheckMessage && <p role="status" className="mt-3 rounded-xl bg-[#fff9e8] p-3 text-sm leading-6 text-[#715620]">{statusCheckMessage}</p>}
+                </div>
+              )}
             <div className="mt-5 flex gap-2">
               <button onClick={() => window.print()} className="h-11 flex-1 rounded-xl bg-[#08783e] text-sm font-bold text-white">Print receipt</button>
               <button onClick={() => setSelectedTx(null)} className="h-11 flex-1 rounded-xl border border-[#dce6df] text-sm font-bold">Close</button>

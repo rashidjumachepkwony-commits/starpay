@@ -549,14 +549,16 @@ export function RequestPayment() {
               <li className="grid grid-cols-[2rem_1fr] gap-3">
                 <div className="flex flex-col items-center">
                   <span className={`grid h-8 w-8 place-items-center rounded-full ${pending ? 'bg-[#fff4e0] text-[#a06a12]' : submitting ? 'bg-[#f0f3f1] text-[#8a958e]' : success ? 'bg-[#e7f6ec] text-[#08783e]' : 'bg-[#f0f3f1] text-[#8a958e]'}`}>
-                    {pending ? <LoaderCircle size={18} className="animate-spin" /> : <Clock3 size={17} />}
+                    {pending && !pollPaused ? <LoaderCircle size={18} className="animate-spin" /> : <Clock3 size={17} />}
                   </span>
                   <span className="my-1 min-h-6 w-0.5 flex-1 bg-[#dce6df]" />
                 </div>
                 <div className="pb-6">
                   <h3 className="font-extrabold text-[#10251a]">Waiting for customer</h3>
                   <p className="mt-1 text-sm leading-6 text-[#526158]">
-                    Complete the payment on the phone. STARPay checks the verified transaction status automatically.
+                    {pollPaused
+                      ? 'Automatic checks are paused. Check transaction history or use the status check before retrying.'
+                      : 'Complete the payment on the phone. STARPay checks the verified transaction status automatically.'}
                   </p>
                 </div>
               </li>
